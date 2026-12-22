@@ -8,8 +8,13 @@ const { default: WatchPage } = await import('./WatchPage');
 
 const broadcast = (status: 'idle' | 'live' | 'ended') => ({ id: 'b1', title: '定例配信', status, startedAt: null, endedAt: null });
 
+const viewerDiagnostics = {
+  connection: { phase: 'connected', result: 'pending' },
+  reception: { video: 'no-track', audio: 'no-track' },
+};
+
 beforeEach(() => {
-  stage.useViewerStage.mockReturnValue({ stream: null, state: 'idle', error: null });
+  stage.useViewerStage.mockReturnValue({ ...viewerDiagnostics, stream: null, state: 'idle', error: null });
   HTMLMediaElement.prototype.play = vi.fn(async () => undefined);
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -32,7 +37,7 @@ describe('WatchPage (U-01)', () => {
 
   it('joins the stage while live and shows LIVE when connected', async () => {
     mockApi({ 'GET /api/broadcast': broadcast('live') });
-    stage.useViewerStage.mockImplementation((active: boolean) => ({ stream: null, state: active ? 'connected' : 'idle', error: null }));
+    stage.useViewerStage.mockImplementation((active: boolean) => ({ ...viewerDiagnostics, stream: null, state: active ? 'connected' : 'idle', error: null }));
     renderPage(<WatchPage />);
     expect(await screen.findByText('LIVE')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '定例配信' })).toBeInTheDocument();
@@ -40,17 +45,31 @@ describe('WatchPage (U-01)', () => {
     expect(screen.getByRole('button', { name: 'タップして音声オン' })).toBeInTheDocument();
   });
 
+  it('shows separate audio and video diagnostics and an export button', async () => {
+    mockApi({ 'GET /api/broadcast': broadcast('live') });
+    stage.useViewerStage.mockReturnValue({
+      ...viewerDiagnostics,
+      stream: null,
+      state: 'connected',
+      reception: { video: 'receiving', audio: 'no-data' },
+    });
+    renderPage(<WatchPage />);
+    fireEvent.click(await screen.findByText('視聴の接続診断'));
+    expect(screen.getByText(/映像 データ受信中 \/ 音声 直近の受信データなし/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /診断ログを保存/ })).toBeInTheDocument();
+  });
+
   it('shows the reconnecting state', async () => {
     mockApi({ 'GET /api/broadcast': broadcast('live') });
-    stage.useViewerStage.mockReturnValue({ stream: null, state: 'reconnecting', error: null });
+    stage.useViewerStage.mockReturnValue({ ...viewerDiagnostics, stream: null, state: 'reconnecting', error: null });
     renderPage(<WatchPage />);
     expect(await screen.findByText('再接続中…')).toBeInTheDocument();
-    stage.useViewerStage.mockReturnValue({ stream: null, state: 'connecting', error: null });
+    stage.useViewerStage.mockReturnValue({ ...viewerDiagnostics, stream: null, state: 'connecting', error: null });
   });
 
   it('shows the viewer count and switcher link only to admins (F-VIEW-05 / F-AUTH-08)', async () => {
     mockApi({ 'GET /api/broadcast': broadcast('live'), 'GET /api/broadcast/stats': { viewerCount: 42 } });
-    stage.useViewerStage.mockReturnValue({ stream: null, state: 'connecting', error: null });
+    stage.useViewerStage.mockReturnValue({ ...viewerDiagnostics, stream: null, state: 'connecting', error: null });
     const { unmount } = renderPage(<WatchPage />, { auth: makeAuth({ me: makeMe({ role: 'admin' }) }) });
     expect(await screen.findByText('同時視聴者数 42 人')).toBeInTheDocument();
     expect(screen.getByText('接続中…')).toBeInTheDocument();
@@ -74,7 +93,7 @@ describe('VideoPlayer controls', () => {
   it('unmutes on tap, toggles mute, and requests fullscreen', async () => {
     mockApi({ 'GET /api/broadcast': broadcast('live') });
     const stream = { id: 's' } as unknown as MediaStream;
-    stage.useViewerStage.mockReturnValue({ stream, state: 'connected', error: null });
+    stage.useViewerStage.mockReturnValue({ ...viewerDiagnostics, stream, state: 'connected', error: null });
     renderPage(<WatchPage />);
     const video = await screen.findByLabelText<HTMLVideoElement>('配信映像');
     expect(video.srcObject).toBe(stream);
@@ -101,7 +120,7 @@ describe('VideoPlayer controls', () => {
 
   it('falls back to iOS video fullscreen', async () => {
     mockApi({ 'GET /api/broadcast': broadcast('live') });
-    stage.useViewerStage.mockReturnValue({ stream: null, state: 'connected', error: null });
+    stage.useViewerStage.mockReturnValue({ ...viewerDiagnostics, stream: null, state: 'connected', error: null });
     renderPage(<WatchPage />);
     const video = await screen.findByLabelText<HTMLVideoElement & { webkitEnterFullscreen?: () => void }>('配信映像');
     Object.defineProperty(video.parentElement, 'requestFullscreen', { configurable: true, value: undefined });

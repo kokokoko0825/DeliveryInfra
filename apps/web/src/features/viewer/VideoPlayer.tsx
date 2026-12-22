@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Maximize, Minimize, Volume2, VolumeX } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { recordClientEvent } from '@/lib/diagnostics';
 import { Slider } from '@/components/ui/slider';
 
 type FullscreenVideo = HTMLVideoElement & {
@@ -17,10 +18,20 @@ export function canSetVolume(): boolean {
   return probe.volume === 0.5;
 }
 
+type PlaybackState = 'waiting' | 'playing' | 'blocked' | 'error';
+
+function playVideo(video: HTMLVideoElement, onFailure: (state: PlaybackState) => void) {
+  void video.play().catch((error: unknown) => {
+    if (error instanceof DOMException && error.name === 'AbortError') return;
+    onFailure(error instanceof DOMException && error.name === 'NotAllowedError' ? 'blocked' : 'error');
+  });
+}
+
 /** 受信したステージ映像の再生。自動再生制限のため最初はミュートで再生し、タップで音声をオンにする。 */
 export function VideoPlayer({ stream }: { stream: MediaStream | null }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<FullscreenVideo>(null);
+  const [playback, setPlayback] = useState<PlaybackState>('waiting');
   const [muted, setMuted] = useState(true);
   const [unlocked, setUnlocked] = useState(false);
   const [volume, setVolume] = useState(100);
@@ -30,9 +41,19 @@ export function VideoPlayer({ stream }: { stream: MediaStream | null }) {
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
+    setPlayback('waiting');
     video.srcObject = stream;
-    if (stream) video.play().catch(() => undefined);
+    let disposed = false;
+    if (stream) playVideo(video, (result) => {
+      if (!disposed) setPlayback(result);
+    });
+    return () => { disposed = true; };
   }, [stream]);
+
+  const outputMuted = muted || volume === 0;
+  useEffect(() => {
+    if (stream) recordClientEvent('viewer.playback', 'ブラウザの再生状態', { state: playback, outputMuted });
+  }, [stream, playback, outputMuted]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -48,10 +69,19 @@ export function VideoPlayer({ stream }: { stream: MediaStream | null }) {
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
 
+  const retryPlayback = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    playVideo(video, (result) => {
+      if (videoRef.current === video && video.srcObject === stream) setPlayback(result);
+    });
+  };
+
   const unlockAudio = () => {
     setUnlocked(true);
     setMuted(false);
-    videoRef.current?.play().catch(() => undefined);
+    if (videoRef.current) videoRef.current.muted = false;
+    retryPlayback();
   };
 
   const toggleFullscreen = () => {
@@ -80,7 +110,20 @@ export function VideoPlayer({ stream }: { stream: MediaStream | null }) {
         playsInline
         muted={muted}
         aria-label="配信映像"
+        onPlaying={() => { if (stream) setPlayback('playing'); }}
+        onWaiting={() => { if (stream) setPlayback((state) => state === 'playing' ? 'waiting' : state); }}
+        onError={() => { if (stream) setPlayback('error'); }}
       />
+      {stream && playback !== 'playing' && (
+        <div className="flex flex-wrap items-center gap-2 px-3 py-1 text-sm">
+          <p role="status">{{
+            waiting: 'ブラウザの再生開始を待っています',
+            blocked: 'ブラウザが自動再生を制限しています',
+            error: 'ブラウザで再生できませんでした',
+          }[playback]}</p>
+          {playback !== 'waiting' && <Button variant="outline" size="sm" onClick={retryPlayback}>再生する</Button>}
+        </div>
+      )}
       <div
         role="group"
         aria-label="再生コントロール"

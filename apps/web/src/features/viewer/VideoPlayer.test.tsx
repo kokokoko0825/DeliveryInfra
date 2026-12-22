@@ -16,6 +16,17 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('VideoPlayer', () => {
+  it('shows autoplay rejection and allows retrying playback', async () => {
+    const play = vi.mocked(HTMLMediaElement.prototype.play);
+    play.mockRejectedValueOnce(new DOMException('blocked', 'NotAllowedError'));
+    render(<VideoPlayer stream={{} as MediaStream} />);
+    expect(await screen.findByText('ブラウザが自動再生を制限しています')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '再生する' }));
+    expect(play).toHaveBeenCalledTimes(2);
+    fireEvent.playing(screen.getByLabelText('配信映像'));
+    expect(screen.queryByText('ブラウザが自動再生を制限しています')).not.toBeInTheDocument();
+  });
+
   it('detects whether the volume can be changed (R3-07)', () => {
     expect(canSetVolume()).toBe(true);
     makeVolumeReadOnly();

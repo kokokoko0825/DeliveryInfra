@@ -19,6 +19,8 @@ const sdk = vi.hoisted(() => {
 vi.mock('amazon-ivs-web-broadcast', () => ({
   Stage: sdk.FakeStage,
   StageEvents: {
+    STAGE_PARTICIPANT_PUBLISH_STATE_CHANGED: 'stageParticipantPublishStateChanged',
+    STAGE_PARTICIPANT_SUBSCRIBE_STATE_CHANGED: 'stageParticipantSubscribeStateChanged',
     STAGE_CONNECTION_STATE_CHANGED: 'stageConnectionStateChanged',
     STAGE_PARTICIPANT_STREAMS_ADDED: 'stageParticipantStreamsAdded',
     STAGE_PARTICIPANT_STREAMS_REMOVED: 'stageParticipantStreamsRemoved',
@@ -86,7 +88,7 @@ describe('fetchViewerToken', () => {
 describe('useViewerStage', () => {
   it('stays idle while inactive', () => {
     const { result } = renderHook(() => useViewerStage(false));
-    expect(result.current).toEqual({ stream: null, state: 'idle', error: null });
+    expect(result.current).toMatchObject({ stream: null, state: 'idle', error: null, connection: { phase: 'idle' } });
     expect(apiFetch).not.toHaveBeenCalled();
   });
 
@@ -109,6 +111,47 @@ describe('useViewerStage', () => {
     expect(result.current.stream).toBeNull();
     act(() => stage().emit('stageConnectionStateChanged', 'connecting'));
     expect(result.current.state).toBe('connected');
+  });
+
+  it('records a slow stage join separately from track and data reception', async () => {
+    useInstantTokens();
+    const { result } = renderHook(() => useViewerStage(true));
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(result.current.connection).toEqual({ phase: 'stage', result: 'slow' });
+
+    act(() => stage().emit('stageConnectionStateChanged', 'connected'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(listClientDiagnostics()).toContainEqual(expect.objectContaining({
+      source: 'viewer.reception', context: { video: 'no-track', audio: 'no-track' },
+    }));
+
+    let videoBytes = 0;
+    const video = {
+      mediaStreamTrack: { id: 'v', kind: 'video' },
+      requestRTCStats: async () => new Map([
+        ['inbound', { type: 'inbound-rtp', kind: 'video', bytesReceived: videoBytes }],
+        ['transport', { type: 'transport', selectedCandidatePairId: 'pair' }],
+        ['pair', { localCandidateId: 'local' }],
+        ['local', { protocol: 'udp', relayProtocol: 'tcp', address: '192.0.2.1' }],
+      ]),
+    };
+    const audio = {
+      mediaStreamTrack: { id: 'a', kind: 'audio' },
+      requestRTCStats: async () => new Map([
+        ['inbound', { type: 'inbound-rtp', kind: 'audio', bytesReceived: 0 }],
+      ]),
+    };
+    act(() => stage().emit('stageParticipantStreamsAdded', {}, [video, audio]));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(result.current.reception).toEqual({ video: 'checking', audio: 'checking' });
+    videoBytes = 420;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(result.current.reception).toEqual({ video: 'receiving', audio: 'no-data' });
+    expect(listClientDiagnostics().at(-1)?.context).toEqual({
+      video: 'receiving', audio: 'no-data', transport: 'udp', relay: 'tcp',
+    });
+    expect(JSON.stringify(listClientDiagnostics())).not.toContain('192.0.2.1');
   });
 
   it('reconnects with a fresh token after an error, with backoff', async () => {
@@ -156,7 +199,7 @@ describe('useViewerStage', () => {
     await act(async () => { vi.advanceTimersByTime(1000); });
     await flush();
     expect(result.current.error).toBe('join failed');
-    expect(listClientDiagnostics()).toEqual(expect.arrayContaining([expect.objectContaining({ source: 'viewer.stage.join', message: 'join failed' })]));
+    expect(listClientDiagnostics()).toEqual(expect.arrayContaining([expect.objectContaining({ source: 'viewer.connection', message: '接続処理に失敗', context: { phase: 'stage' } })]));
     sdk.FakeStage.failJoin = false;
     await act(async () => { vi.advanceTimersByTime(2000); });
     await flush();

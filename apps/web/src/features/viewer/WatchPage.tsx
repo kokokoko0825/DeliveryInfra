@@ -5,6 +5,7 @@ import { Clock, SlidersHorizontal, Users } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { DiagnosticExportButton } from '@/components/app/DiagnosticExportButton';
 import { useAuth } from '@/features/auth/auth-context';
 import { apiFetch } from '@/lib/api';
 import { queryKeys } from '@/lib/query-keys';
@@ -50,11 +51,19 @@ function AdminCommentPanel() {
   return <CommentPanel className="h-[32rem] lg:h-full" moderation={useAdminModeration()} />;
 }
 
+const receptionLabel = {
+  'no-track': 'トラック未到着',
+  checking: '確認中',
+  receiving: 'データ受信中',
+  'no-data': '直近の受信データなし',
+  unavailable: '受信統計を取得できません',
+};
+
 export default function WatchPage() {
   const { me } = useAuth();
   const broadcast = useQuery({ queryKey: queryKeys.broadcast, queryFn: fetchBroadcast, refetchInterval: 60_000 });
   const live = broadcast.data?.status === 'live';
-  const { stream, state } = useViewerStage(live);
+  const { stream, state, connection, reception } = useViewerStage(live);
   const isAdmin = me?.role === 'admin';
 
   return (
@@ -66,7 +75,27 @@ export default function WatchPage() {
           {live && state !== 'connected' && <Badge variant="secondary" role="status">{state === 'reconnecting' ? '再接続中…' : '接続中…'}</Badge>}
         </div>
         {isAdmin && <AdminTools live={live} />}
-        {live ? <VideoPlayer stream={stream} /> : <WaitingScreen ended={broadcast.data?.status === 'ended'} />}
+        {live ? <VideoPlayer stream={stream} /> : broadcast.isError && !broadcast.data ? (
+          <p role="alert">配信状況を取得できませんでした。</p>
+        ) : <WaitingScreen ended={broadcast.data?.status === 'ended'} />}
+        {(live || broadcast.isError) && (
+          <details className="space-y-2 rounded-lg border p-3 text-sm">
+            <summary className="cursor-pointer font-medium">視聴の接続診断</summary>
+            {live && (
+              <p>
+                {connection.phase === 'connected' ? 'IVS接続済み' :
+                  `${connection.phase === 'stage' ? 'IVS接続' : '参加権限の取得'}${{
+                    pending: 'を確認中', slow: 'に時間がかかっています', failed: 'に失敗しました',
+                  }[connection.result]}`}
+                {connection.phase === 'connected' && (
+                  <> / 映像 {receptionLabel[reception.video]} / 音声 {receptionLabel[reception.audio]}</>
+                )}
+              </p>
+            )}
+            {broadcast.isError && <p>配信状況APIの取得に失敗しました。</p>}
+            <DiagnosticExportButton />
+          </details>
+        )}
       </section>
       {isAdmin ? <AdminCommentPanel /> : <CommentPanel className="h-[32rem] lg:h-full" />}
     </div>
