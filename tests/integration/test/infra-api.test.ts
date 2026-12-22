@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { CLOUDFRONT_HOST, TABLE_INDEXES } from './support/environment';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -58,7 +59,10 @@ beforeAll(() => {
   const context = (JSON.parse(readFileSync(path.join(INFRA_ROOT, 'cdk.json'), 'utf8')) as { context: Record<string, unknown> }).context;
   // aws:asset:path(ステージングしたアセットの場所)は CLI が有効にするメタデータなので、テストでも有効にする。
   const app = new App({ context: { ...context, env: 'stg', account: '123456789012', 'aws:cdk:enable-asset-metadata': true } });
-  const { main } = buildApp(app, { env: {}, apiDistDir: API_DIST, webDistDir: web, publicKeyPem: FAIL_CLOSED_PUBLIC_KEY });
+  const keys = mkdtempSync(path.join(tmpdir(), 'integration-ivs-keys-'));
+  const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
+  writeFileSync(path.join(keys, 'stg-ivs-playback-public.pem'), publicKey.export({ type: 'spki', format: 'pem' }));
+  const { main } = buildApp(app, { env: {}, apiDistDir: API_DIST, webDistDir: web, publicKeyPem: FAIL_CLOSED_PUBLIC_KEY, publicKeyDir: keys });
   template = Template.fromStack(main);
   resources = template.toJSON().Resources as Record<string, Resource>;
   outdir = app.outdir;
@@ -107,7 +111,10 @@ describe('Infra(CDK synth) ↔ API(ビルド出力・環境変数)', () => {
     expect(schema, `${dist} の env スキーマを ENV_SCHEMAS に追加してください`).toBeDefined();
     const variables = ((resources[functionFor(dist)!]!.Properties.Environment as { Variables?: Record<string, unknown> } | undefined)?.Variables) ?? {};
     // 値は CloudFormation の参照(Ref/GetAtt)なのでダミー文字列に置き換える。AWS_REGION は Lambda ランタイムが設定する。
-    const dummy = Object.fromEntries(Object.keys(variables).map((key) => [key, key === 'NODE_ENV' ? variables[key] : `dummy-${key}`]));
+    const examples: Record<string, unknown> = {
+      NODE_ENV: variables.NODE_ENV, HLS_PLAYBACK_URL: 'https://example.ap-northeast-1.playback.live-video.net/test.m3u8',
+    };
+    const dummy = Object.fromEntries(Object.keys(variables).map((key) => [key, examples[key] ?? `dummy-${key}`]));
     expect(() => schema!.parse({ ...dummy, AWS_REGION: 'ap-northeast-1' })).not.toThrow();
     expect(Object.keys(variables).filter((key) => !(key in schema!.shape))).toEqual([]);
     expect(variables).not.toHaveProperty('AWS_REGION');

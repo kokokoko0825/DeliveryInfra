@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -32,8 +33,12 @@ function fixtures() {
   return { api, web, keys, empty: path.join(root, 'missing') };
 }
 
-function synth(context: Record<string, string>, options: { built?: boolean; key?: boolean } = {}) {
+function synth(context: Record<string, string>, options: { built?: boolean; key?: boolean; hls?: boolean } = {}) {
   const dirs = fixtures();
+  if (options.hls) {
+    const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
+    writeFileSync(path.join(dirs.keys, 'stg-ivs-playback-public.pem'), publicKey.export({ type: 'spki', format: 'pem' }));
+  }
   const app = new App({ context: { ...CDK_CONTEXT, env: 'stg', account: '123456789012', ...context } });
   const built = options.built ?? true;
   const stacks = buildApp(app, {
@@ -52,6 +57,18 @@ function synth(context: Record<string, string>, options: { built?: boolean; key?
 }
 
 const resourcesOf = (template: Template, type: string) => Object.entries(template.findResources(type));
+
+it('provisions a private HLS channel only with its public playback key', () => {
+  const { main } = synth({}, { hls: true });
+  main.hasResourceProperties('AWS::IVS::Channel', { Authorized: true, LatencyMode: 'LOW' });
+  main.resourceCountIs('AWS::IVS::PlaybackKeyPair', 1);
+  main.hasResourceProperties('AWS::Lambda::Function', {
+    Environment: { Variables: Match.objectLike({
+      HLS_PLAYBACK_URL: { 'Fn::GetAtt': [Match.stringLikeRegexp('^LiveHlsChannel'), 'PlaybackUrl'] },
+      HLS_PRIVATE_KEY_PARAMETER: '/delivery-stg/ivs/playback-private-key',
+    }) },
+  });
+});
 
 describe('stg(既定)', () => {
   let t: ReturnType<typeof synth>;

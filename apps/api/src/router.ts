@@ -30,6 +30,7 @@ import { Database, isConditionalFailure, KEYS, makeDatabase, type Entity } from 
 import { getApiEnv, type Env } from './env';
 import { badRequest, conflict, forbidden, HttpError, notFound } from './errors';
 import { resolveChatRoomArn, resolveStorageConfigurationArn } from './resources';
+import { createLiveHlsUrl } from './live-hls';
 import { deletePrefix } from './storage';
 
 export interface FunctionUrlEvent {
@@ -336,9 +337,19 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
       await db.update(KEYS.user(principal.userId), 'PROFILE', 'SET displayName = :name, updatedAt = :updatedAt', { ':name': displayName, ':updatedAt': iso(now()) });
       return success({ displayName });
     }
+    if (path === '/broadcast/hls' && method === 'GET') {
+      adminFeature(principal, 'watch');
+      const current = await db.get<Entity & { id?: string; status?: string; hlsCompositionArn?: string }>('BROADCAST', 'CURRENT', true);
+      const broadcastId = new URLSearchParams(event.rawQueryString).get('broadcastId');
+      const { HLS_CHANNEL_ARN: channelArn, HLS_PLAYBACK_URL: playbackUrl, HLS_PRIVATE_KEY_PARAMETER: keyParameter } = env;
+      if (!current?.hlsCompositionArn || current.status !== 'live' || current.id !== broadcastId || !channelArn || !playbackUrl || !keyParameter) {
+        throw new HttpError(404, 'LIVE_HLS_UNAVAILABLE', '互換モードで視聴できる配信はありません');
+      }
+      return success({ url: await createLiveHlsUrl(clients.ssm, keyParameter, channelArn, playbackUrl, now()) });
+    }
     if (path === '/broadcast' && method === 'GET') {
       const item = await db.get<Entity & JsonRecord>('BROADCAST', 'CURRENT');
-      return success(item ? { id: item.id, title: item.title, status: item.status === 'starting' ? 'idle' : item.status, startedAt: item.startedAt ?? null, endedAt: item.endedAt ?? null } : null);
+      return success(item ? { id: item.id, title: item.title, status: item.status === 'starting' ? 'idle' : item.status, startedAt: item.startedAt ?? null, endedAt: item.endedAt ?? null, ...(item.status === 'live' && item.hlsCompositionArn && env.HLS_CHANNEL_ARN ? { hlsAvailable: true } : {}) } : null);
     }
     if (path === '/broadcast/start' && method === 'POST') {
       adminFeature(principal, 'broadcastManage');
@@ -352,6 +363,7 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
         throw error;
       }
       let compositionArn: string | undefined;
+      let hlsCompositionArn: string | undefined;
       try {
         const start = await clients.ivs.send(new StartCompositionCommand({
           stageArn: env.STAGE_BROADCAST_ARN,
@@ -364,13 +376,31 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
         compositionArn = start.composition?.arn;
         // 録画先 prefix は outputPrefix として保存する（recordingPrefix 属性はアーカイブ行専用）
         const outputPrefix = start.composition?.destinations?.find((destination) => destination.detail?.s3?.recordingPrefix)?.detail?.s3?.recordingPrefix;
-        await db.update('BROADCAST', 'CURRENT', 'SET #status = :live, compositionArn = :compositionArn, outputPrefix = :outputPrefix', { ':live': 'live', ':compositionArn': compositionArn ?? '', ':outputPrefix': outputPrefix ?? '', ':id': broadcastId }, 'id = :id', { '#status': 'status' });
-        if (compositionArn) await db.put(entity(KEYS.compositionPk(compositionArn), 'META', { broadcastId, title, startedAt, outputPrefix }));
+        if (env.HLS_CHANNEL_ARN && env.HLS_PLAYBACK_URL && env.HLS_PRIVATE_KEY_PARAMETER) {
+          // チャンネル側の障害が録画を停止させないように別 Composition を使う。
+          try {
+            const result = await clients.ivs.send(new StartCompositionCommand({
+              stageArn: env.STAGE_BROADCAST_ARN,
+              idempotencyToken: `hls-${broadcastId}`,
+              destinations: [{ name: 'live-hls', channel: { channelArn: env.HLS_CHANNEL_ARN, encoderConfigurationArn: env.ENCODER_CONFIGURATION_ARN } }],
+            }), { abortSignal: AbortSignal.timeout(5_000) });
+            hlsCompositionArn = result.composition?.arn;
+          } catch (error) {
+            console.error(JSON.stringify({ event: 'BROADCAST_HLS_START_FAILED', requestId, ...safeErrorDetails(error) }));
+          }
+        }
+        await db.update('BROADCAST', 'CURRENT',
+          `SET #status = :live, compositionArn = :compositionArn, outputPrefix = :outputPrefix${hlsCompositionArn ? ', hlsCompositionArn = :hlsCompositionArn' : ''}`,
+          { ':live': 'live', ':compositionArn': compositionArn ?? '', ':outputPrefix': outputPrefix ?? '', ':id': broadcastId, ...(hlsCompositionArn ? { ':hlsCompositionArn': hlsCompositionArn } : {}) },
+          'id = :id', { '#status': 'status' });
+        if (compositionArn) await db.put(entity(KEYS.compositionPk(compositionArn), 'META', { broadcastId, title, startedAt, outputPrefix, ...(hlsCompositionArn ? { hlsCompositionArn } : {}) }));
       } catch (error) {
         // Composition を開始済みなら止める。残すと録画と課金が続き、META がないためアーカイブにも載らない（R3-11）
-        if (compositionArn) await clients.ivs.send(new StopCompositionCommand({ arn: compositionArn })).catch((cleanupError) => {
-          console.error(JSON.stringify({ event: 'BROADCAST_COMPOSITION_COMPENSATION_FAILED', requestId, ...safeErrorDetails(cleanupError), originalError: safeErrorDetails(error) }));
-        });
+        await Promise.all([compositionArn, hlsCompositionArn].filter(Boolean).map((arn) =>
+          clients.ivs.send(new StopCompositionCommand({ arn })).catch((cleanupError) => {
+            console.error(JSON.stringify({ event: 'BROADCAST_COMPOSITION_COMPENSATION_FAILED', requestId, ...safeErrorDetails(cleanupError), originalError: safeErrorDetails(error) }));
+          })));
+
         await db.delete('BROADCAST', 'CURRENT', 'id = :id', { ':id': broadcastId }).catch((cleanupError) => {
           console.error(JSON.stringify({ event: 'BROADCAST_RECORD_CLEANUP_FAILED', requestId, ...safeErrorDetails(cleanupError), originalError: safeErrorDetails(error) }));
         });
@@ -378,11 +408,18 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
       }
       audit(principal, 'broadcast.start');
       await notify('broadcast-started', requestId);
-      return success({ id: broadcastId, title, status: 'live', startedAt, endedAt: null });
+      return success({ id: broadcastId, title, status: 'live', startedAt, endedAt: null, ...(hlsCompositionArn ? { hlsAvailable: true } : {}) });
     }
     if (path === '/broadcast/stop' && method === 'POST') {
       adminFeature(principal, 'broadcastManage');
-      const broadcast = await db.get<Entity & { status?: string; compositionArn?: string; id?: string; title?: string; startedAt?: string; endedAt?: string }>('BROADCAST', 'CURRENT');
+      const broadcast = await db.get<Entity & { status?: string; compositionArn?: string; hlsCompositionArn?: string; id?: string; title?: string; startedAt?: string; endedAt?: string }>('BROADCAST', 'CURRENT');
+      if ((broadcast?.status === 'live' || broadcast?.status === 'ended') && broadcast.hlsCompositionArn) {
+        try {
+          await clients.ivs.send(new StopCompositionCommand({ arn: broadcast.hlsCompositionArn }), { abortSignal: AbortSignal.timeout(3_000) });
+        } catch (error) {
+          if (!isResourceNotFound(error)) console.error(JSON.stringify({ event: 'BROADCAST_HLS_STOP_FAILED', requestId, ...safeErrorDetails(error) }));
+        }
+      }
       if (broadcast?.status === 'ended') {
         // 前回の停止で通知が届かなかった場合の再試行。終了通知を再送する（重複はクライアントが許容する、R2-03）
         audit(principal, 'broadcast.stop.retry', broadcast.id);

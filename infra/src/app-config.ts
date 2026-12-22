@@ -28,6 +28,7 @@ export interface ResourceRefs {
   /** api 用。StorageConfiguration の ARN を参照すると循環するため名前を渡す(ListStorageConfigurations で解決する)。 */
   storageConfigurationName: string;
   encoderConfigurationArn: string;
+  hls?: { channelArn: string; playbackUrl: string; privateKeyParameter: string };
   cloudFrontKeyPairId: string;
   cloudFrontPrivateKeyParameter: string;
 }
@@ -56,6 +57,11 @@ export function buildLambdaEnvironment(handler: HandlerName, refs: ResourceRefs)
         RECORDING_BUCKET: refs.recordingBucket,
         RECORDING_STORAGE_CONFIGURATION_NAME: refs.storageConfigurationName,
         ENCODER_CONFIGURATION_ARN: refs.encoderConfigurationArn,
+        ...(refs.hls ? {
+          HLS_CHANNEL_ARN: refs.hls.channelArn,
+          HLS_PLAYBACK_URL: refs.hls.playbackUrl,
+          HLS_PRIVATE_KEY_PARAMETER: refs.hls.privateKeyParameter,
+        } : {}),
         CLOUDFRONT_KEY_PAIR_ID: refs.cloudFrontKeyPairId,
         CLOUDFRONT_PRIVATE_KEY_PARAMETER: refs.cloudFrontPrivateKeyParameter,
       };

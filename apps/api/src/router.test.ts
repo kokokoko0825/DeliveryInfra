@@ -1,3 +1,4 @@
+import { generateKeyPairSync, verify } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockClient } from 'aws-sdk-client-mock';
 import { BatchGetCommand, DeleteCommand, GetCommand, PutCommand, QueryCommand, ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
@@ -653,6 +654,66 @@ describe('API router endpoint behavior', () => {
     expect(ddb.commandCalls(PutCommand).every((call) => !('recordingPrefix' in (call.args[0].input.Item ?? {})))).toBe(true);
     expect(chat.commandCalls(SendEventCommand)[0]?.args[0].input.eventName).toBe('broadcast-started');
     expect(data(response)).toMatchObject({ title: '大会', status: 'live', endedAt: null });
+  });
+
+  const hlsEnv = {
+    ...env,
+    HLS_CHANNEL_ARN: 'arn:aws:ivs:ap-northeast-1:123456789012:channel/abc123',
+    HLS_PLAYBACK_URL: 'https://abc.ap-northeast-1.playback.live-video.net/test.m3u8',
+    HLS_PRIVATE_KEY_PARAMETER: '/test/live-hls',
+  };
+  const hlsRequest = (role: RoleName, method: string, path: string, body?: unknown, query?: string) =>
+    createApiHandler({ env: hlsEnv, clients, authenticate: vi.fn().mockResolvedValue({ userId: 'user-1', role }), now: () => NOW_MS })(makeEvent(method, path, body, query));
+
+  it('starts and stops HLS independently of the recording composition', async () => {
+    ivs.on(StartCompositionCommand).resolvesOnce({
+      composition: { arn: 'recording', stageArn: 'broadcast', state: 'ACTIVE', layout: {}, destinations: [] },
+    }).resolves({ composition: { arn: 'hls', stageArn: 'broadcast', state: 'ACTIVE', layout: {}, destinations: [] } });
+    const started = await hlsRequest('admin', 'POST', '/broadcast/start', { title: '大会' });
+    expect(data(started)).toMatchObject({ status: 'live', hlsAvailable: true });
+    expect(ivs.commandCalls(StartCompositionCommand)[1]?.args[0].input.destinations).toEqual([
+      { name: 'live-hls', channel: { channelArn: hlsEnv.HLS_CHANNEL_ARN, encoderConfigurationArn: 'encoder' } },
+    ]);
+
+    ddb.on(GetCommand).resolves({ Item: { id: 'b-1', title: '大会', status: 'live', compositionArn: 'recording', hlsCompositionArn: 'hls' } });
+    expect((await hlsRequest('admin', 'POST', '/broadcast/stop')).statusCode).toBe(200);
+    expect(ivs.commandCalls(StopCompositionCommand).map((call) => call.args[0].input.arn)).toEqual(['hls', 'recording']);
+  });
+
+  it('keeps recording and WebRTC available when the HLS composition fails to start', async () => {
+    ivs.on(StartCompositionCommand).resolvesOnce({
+      composition: { arn: 'recording', stageArn: 'broadcast', state: 'ACTIVE', layout: {}, destinations: [] },
+    }).rejects(new Error('channel unavailable'));
+    const response = await hlsRequest('admin', 'POST', '/broadcast/start', { title: '大会' });
+    expect(response.statusCode).toBe(200);
+    expect(data(response)).not.toHaveProperty('hlsAvailable');
+    expect(ivs.commandCalls(StopCompositionCommand)).toHaveLength(0);
+  });
+
+  it('stops the recording and ends WebRTC broadcasting even when HLS stop fails', async () => {
+    ddb.on(GetCommand).resolves({ Item: { id: 'b-1', title: '大会', status: 'live', compositionArn: 'recording', hlsCompositionArn: 'hls' } });
+    ivs.on(StopCompositionCommand, { arn: 'hls' }).rejects(awsError('InternalServerException'));
+    const response = await hlsRequest('admin', 'POST', '/broadcast/stop');
+    expect(data(response)).toMatchObject({ status: 'ended' });
+    expect(ivs.commandCalls(StopCompositionCommand, { arn: 'recording' })).toHaveLength(1);
+    expect(chat.commandCalls(SendEventCommand)[0]?.args[0].input.eventName).toBe('broadcast-ended');
+  });
+
+  it('issues a short-lived ES384 playback URL only for the requested live broadcast', async () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
+    ssm.on(GetParameterCommand).resolves({ Parameter: { Type: 'SecureString', Value: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() } });
+    ddb.on(GetCommand).resolves({ Item: { id: 'b-1', status: 'live', hlsCompositionArn: 'hls' } });
+    expect((await hlsRequest('viewer', 'GET', '/broadcast/hls', undefined, 'broadcastId=previous')).statusCode).toBe(404);
+    expect(ssm.commandCalls(GetParameterCommand)).toHaveLength(0);
+    const response = await hlsRequest('viewer', 'GET', '/broadcast/hls', undefined, 'broadcastId=b-1');
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['cache-control']).toBe('no-store');
+    const [header, payload, signature] = new URL(String(data(response).url)).searchParams.get('token')!.split('.') as [string, string, string];
+    expect(JSON.parse(Buffer.from(header, 'base64url').toString())).toEqual({ alg: 'ES384', typ: 'JWT' });
+    expect(JSON.parse(Buffer.from(payload, 'base64url').toString())).toEqual({ 'aws:channel-arn': hlsEnv.HLS_CHANNEL_ARN, exp: NOW_S + 120 });
+    expect(verify('sha384', Buffer.from(`${header}.${payload}`), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url'))).toBe(true);
+    ddb.on(GetCommand).resolves({ Item: { id: 'b-1', status: 'ended', hlsCompositionArn: 'hls' } });
+    expect((await hlsRequest('viewer', 'GET', '/broadcast/hls', undefined, 'broadcastId=b-1')).statusCode).toBe(404);
   });
 
   it('reports a live broadcast conflict and rolls back when composition startup fails', async () => {

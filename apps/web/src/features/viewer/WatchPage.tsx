@@ -1,3 +1,4 @@
+import { lazy, Suspense, useState } from 'react';
 import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { BroadcastResponseSchema, ViewerCountResponseSchema } from '@delivery/shared';
@@ -12,6 +13,8 @@ import { queryKeys } from '@/lib/query-keys';
 import { useViewerStage } from '@/lib/viewer-stage';
 import { CommentPanel, useAdminModeration } from './CommentPanel';
 import { VideoPlayer } from './VideoPlayer';
+
+const LiveHlsPlayer = lazy(() => import('./LiveHlsPlayer'));
 
 export const fetchBroadcast = () => apiFetch('/broadcast', { schema: BroadcastResponseSchema });
 const fetchStats = () => apiFetch('/broadcast/stats', { schema: ViewerCountResponseSchema });
@@ -63,7 +66,11 @@ export default function WatchPage() {
   const { me } = useAuth();
   const broadcast = useQuery({ queryKey: queryKeys.broadcast, queryFn: fetchBroadcast, refetchInterval: 60_000 });
   const live = broadcast.data?.status === 'live';
-  const { stream, state, connection, reception } = useViewerStage(live);
+  const [preferHls, setPreferHls] = useState(false);
+  const broadcastId = live ? broadcast.data?.id : undefined;
+  const hlsAvailable = Boolean(broadcastId && broadcast.data?.hlsAvailable);
+  const usingHls = hlsAvailable && preferHls;
+  const { stream, state, connection, reception } = useViewerStage(live && !usingHls);
   const isAdmin = me?.role === 'admin';
 
   return (
@@ -71,17 +78,31 @@ export default function WatchPage() {
       <section className="space-y-4" aria-labelledby="watch-title">
         <div className="flex flex-wrap items-center gap-3">
           <h1 id="watch-title" className="text-2xl font-semibold tracking-tight">{broadcast.data?.title ?? '配信視聴'}</h1>
-          {live && state === 'connected' && <Badge className="px-2 py-1">LIVE</Badge>}
-          {live && state !== 'connected' && <Badge variant="secondary" role="status">{state === 'reconnecting' ? '再接続中…' : '接続中…'}</Badge>}
+          {live && (usingHls || state === 'connected') && <Badge className="px-2 py-1">LIVE</Badge>}
+          {live && !usingHls && state !== 'connected' && <Badge variant="secondary" role="status">{state === 'reconnecting' ? '再接続中…' : '接続中…'}</Badge>}
         </div>
         {isAdmin && <AdminTools live={live} />}
-        {live ? <VideoPlayer stream={stream} /> : broadcast.isError && !broadcast.data ? (
+        {hlsAvailable && (
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="視聴モード">
+            <Button size="sm" variant={usingHls ? 'outline' : 'secondary'} aria-pressed={!usingHls} onClick={() => setPreferHls(false)}>
+              低遅延
+            </Button>
+            <Button size="sm" variant={usingHls ? 'secondary' : 'outline'} aria-pressed={usingHls} onClick={() => setPreferHls(true)}>
+              互換モード（数秒遅れ）
+            </Button>
+          </div>
+        )}
+        {usingHls && broadcastId ? (
+          <Suspense fallback={<p role="status">互換モードを準備しています…</p>}>
+            <LiveHlsPlayer key={broadcastId} broadcastId={broadcastId} />
+          </Suspense>
+        ) : live ? <VideoPlayer stream={stream} /> : broadcast.isError && !broadcast.data ? (
           <p role="alert">配信状況を取得できませんでした。</p>
         ) : <WaitingScreen ended={broadcast.data?.status === 'ended'} />}
         {(live || broadcast.isError) && (
           <details className="space-y-2 rounded-lg border p-3 text-sm">
             <summary className="cursor-pointer font-medium">視聴の接続診断</summary>
-            {live && (
+            {live && !usingHls && (
               <p>
                 {connection.phase === 'connected' ? 'IVS接続済み' :
                   `${connection.phase === 'stage' ? 'IVS接続' : '参加権限の取得'}${{
@@ -92,6 +113,7 @@ export default function WatchPage() {
                 )}
               </p>
             )}
+            {usingHls && <p>視聴モードはHTTPS/HLSです</p>}
             {broadcast.isError && <p>配信状況APIの取得に失敗しました。</p>}
             <DiagnosticExportButton />
           </details>

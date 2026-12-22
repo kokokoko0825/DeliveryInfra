@@ -4,6 +4,15 @@ import { makeAuth, makeMe, mockApi, renderPage } from '@/test/render';
 
 const stage = vi.hoisted(() => ({ useViewerStage: vi.fn() }));
 vi.mock('@/lib/viewer-stage', () => stage);
+vi.mock('amazon-ivs-player', () => ({
+  isPlayerSupported: true,
+  create: () => ({
+    load: vi.fn(), delete: vi.fn(), attachHTMLVideoElement: vi.fn(), addEventListener: vi.fn(),
+    setMuted: vi.fn(), setAutoplay: vi.fn(),
+  }),
+  PlayerState: { PLAYING: 'playing' },
+  PlayerEventType: { PLAYBACK_BLOCKED: 'blocked', ERROR: 'error' },
+}));
 const { default: WatchPage } = await import('./WatchPage');
 
 const broadcast = (status: 'idle' | 'live' | 'ended') => ({ id: 'b1', title: '定例配信', status, startedAt: null, endedAt: null });
@@ -43,6 +52,26 @@ describe('WatchPage (U-01)', () => {
     expect(screen.getByRole('heading', { name: '定例配信' })).toBeInTheDocument();
     expect(screen.getByLabelText('配信映像')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'タップして音声オン' })).toBeInTheDocument();
+  });
+
+  it('switches to signed HTTPS playback without subscribing to WebRTC in parallel', async () => {
+    mockApi({
+      'GET /api/broadcast': { ...broadcast('live'), hlsAvailable: true },
+      'GET /api/broadcast/hls': { url: 'https://abc.ap-northeast-1.playback.live-video.net/test.m3u8?token=test' },
+    });
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
+    const { unmount } = renderPage(<WatchPage />);
+    try {
+      fireEvent.click(await screen.findByRole('button', { name: /互換モード/ }));
+      expect(await screen.findByLabelText('配信映像（互換モード）')).toBeInTheDocument();
+      expect(stage.useViewerStage).toHaveBeenLastCalledWith(false);
+      fireEvent.click(screen.getByRole('button', { name: '低遅延' }));
+      expect(stage.useViewerStage).toHaveBeenLastCalledWith(true);
+      expect(screen.queryByLabelText('配信映像（互換モード）')).not.toBeInTheDocument();
+    } finally {
+      unmount();
+      load.mockRestore();
+    }
   });
 
   it('shows separate audio and video diagnostics and an export button', async () => {

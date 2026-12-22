@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { GetCompositionCommand } from '@aws-sdk/client-ivs-realtime';
+import { GetCompositionCommand, StopCompositionCommand } from '@aws-sdk/client-ivs-realtime';
 import { GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { SendEventCommand } from '@aws-sdk/client-ivschat';
 import { ARCHIVE_RETENTION_DAYS, ChatCustomEventSchema } from '@delivery/shared';
@@ -52,8 +52,9 @@ export function createRecordingHandler(dependencies?: RecordingDependencies) {
     if (broadcastEnded) await sendChatEvent('broadcast-ended');
     if (event.detail.event_name === 'Session Failure') console.error(JSON.stringify({ level: 'error', event: 'composition_session_failure', compositionArn }));
 
+
     const compositionResult = await ddb.send(new GetCommand({ TableName: env.TABLE_NAME, Key: { PK: KEYS.compositionPk(compositionArn), SK: 'META' }, ConsistentRead: true }));
-    const metadata = compositionResult.Item as { broadcastId?: string; title?: string; startedAt?: string; outputPrefix?: string } | undefined;
+    const metadata = compositionResult.Item as { broadcastId?: string; title?: string; startedAt?: string; outputPrefix?: string; hlsCompositionArn?: string } | undefined;
     if (!metadata) return { archived: false, broadcastEnded };
     const details = metadata.outputPrefix ? undefined : (await clients.ivs.send(new GetCompositionCommand({ arn: compositionArn }))).composition;
     const outputPrefix = metadata.outputPrefix ?? details?.destinations?.find((destination) => destination.detail?.s3?.recordingPrefix)?.detail?.s3?.recordingPrefix;
@@ -81,6 +82,10 @@ export function createRecordingHandler(dependencies?: RecordingDependencies) {
       if (!isConditionalFailure(error)) throw error;
     }
     await sendChatEvent('archives-updated');
+    if (metadata?.hlsCompositionArn) {
+      try { await clients.ivs.send(new StopCompositionCommand({ arn: metadata.hlsCompositionArn })); }
+      catch (error) { if ((error as { name?: string }).name !== 'ResourceNotFoundException') throw error; }
+    }
     return { archived: true, archiveId, broadcastEnded };
   };
 }

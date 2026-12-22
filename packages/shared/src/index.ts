@@ -39,8 +39,15 @@ export const ApiErrorSchema = z.object({ error: z.object({ code: z.string(), mes
 export type ApiError = z.infer<typeof ApiErrorSchema>;
 export const ApiErrorResponseSchema = ApiErrorSchema;
 export const MeResponseSchema = z.object({ userId: z.string(), email: z.string().email(), role: RoleSchema, loginMethod: z.string(), displayName: DisplayNameSchema.nullable(), commentSuspended: z.boolean() });
-export const BroadcastSchema = z.object({ id: z.string(), title: z.string(), status: z.enum(['idle', 'live', 'ended']), startedAt: z.string().datetime().nullable(), endedAt: z.string().datetime().nullable() });
+export const BroadcastSchema = z.object({ id: z.string(), title: z.string(), status: z.enum(['idle', 'live', 'ended']), startedAt: z.string().datetime().nullable(), endedAt: z.string().datetime().nullable(), hlsAvailable: z.boolean().optional() });
 export const BroadcastResponseSchema = BroadcastSchema.nullable();
+export const LiveHlsResponseSchema = z.object({
+  url: z.string().url().refine((value) => {
+    let url: URL;
+    try { url = new URL(value); } catch { return false; }
+    return url.protocol === 'https:' && url.hostname.endsWith('.playback.live-video.net') && url.pathname.endsWith('.m3u8');
+  }),
+});
 export const ViewerCountResponseSchema = z.object({ viewerCount: z.number().int().nonnegative() });
 export const DisplayNameRequestSchema = z.object({ displayName: DisplayNameSchema });
 export const BroadcastStartRequestSchema = z.object({ title: TitleSchema });

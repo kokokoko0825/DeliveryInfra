@@ -18,20 +18,21 @@ export interface CspInput {
   cognitoDomain: string;
   /** presigned POST の送信先(例: bucket.s3.ap-northeast-1.amazonaws.com) */
   uploadHost: string;
+  liveHls?: boolean;
 }
 
 /** deny: どこからも埋め込み不可(既定)。sameorigin: 同一オリジンの iframe のみ可(スライド PDF)。 */
 export type Framing = 'deny' | 'sameorigin';
 
 /** IVS Real-Time(WebRTC/WSS)・IVS Chat・Cognito を許可した CSP。 */
-export function buildCsp({ region, cognitoDomain, uploadHost }: CspInput, framing: Framing = 'deny'): string {
+export function buildCsp({ region, cognitoDomain, uploadHost, liveHls }: CspInput, framing: Framing = 'deny'): string {
   const directives: Record<string, string[]> = {
     'default-src': ["'self'"],
     'script-src': ["'self'", "'wasm-unsafe-eval'"],
     'style-src': ["'self'", "'unsafe-inline'"],
     'img-src': ["'self'", 'data:', 'blob:'],
     'font-src': ["'self'"],
-    'media-src': ["'self'", 'blob:'],
+    'media-src': ["'self'", 'blob:', ...(liveHls ? ['https://*.live-video.net'] : [])],
     'worker-src': ["'self'", 'blob:'],
     'connect-src': [
       "'self'",

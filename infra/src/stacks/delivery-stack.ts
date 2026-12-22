@@ -73,6 +73,7 @@ export interface DeliveryStackProps extends StackProps {
   webAclArn: string;
   /** infra/keys/<env>-cloudfront-public.pem の中身。未指定ならフェイルクローズ鍵。 */
   cloudFrontPublicKeyPem: string | undefined;
+  hlsPublicKeyPem?: string;
   /** apps/api の esbuild 出力ディレクトリ(dist)。 */
   apiDistDir: string;
   /** apps/web のビルド出力ディレクトリ(dist)。 */
@@ -313,6 +314,17 @@ export class DeliveryStack extends Stack {
     });
     const keyGroup = new cloudfront.KeyGroup(this, 'FilesKeyGroup', { items: [publicKey] });
 
+    const hlsPrivateKeyParameter = `/${config.prefix}/ivs/playback-private-key`;
+    const hlsChannel = props.hlsPublicKeyPem ? new ivs.CfnChannel(this, 'LiveHlsChannel', {
+      name: `${config.prefix}-live-hls`, authorized: true, latencyMode: 'LOW', type: 'STANDARD',
+    }) : undefined;
+    if (hlsChannel && props.hlsPublicKeyPem) {
+      const hlsPublicKey = new ivs.CfnPlaybackKeyPair(this, 'LiveHlsPlaybackKey', {
+        name: `${config.prefix}-live-hls`, publicKeyMaterial: props.hlsPublicKeyPem,
+      });
+      hlsChannel.addDependency(hlsPublicKey);
+    }
+
     // ---------- Lambda 環境変数と権限 ----------
     const refs: ResourceRefs = {
       userPoolId: userPool.userPoolId,
@@ -327,6 +339,9 @@ export class DeliveryStack extends Stack {
       recordingBucket: recordingBucket.bucketName,
       storageConfigurationName,
       encoderConfigurationArn: encoder.attrArn,
+      hls: hlsChannel ? {
+        channelArn: hlsChannel.attrArn, playbackUrl: hlsChannel.attrPlaybackUrl, privateKeyParameter: hlsPrivateKeyParameter,
+      } : undefined,
       cloudFrontKeyPairId: publicKey.publicKeyId,
       cloudFrontPrivateKeyParameter: config.cloudFrontPrivateKeyParameter,
     };
@@ -383,7 +398,7 @@ export class DeliveryStack extends Stack {
     apiFn.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ['ivs:StartComposition'],
-        resources: [broadcastStage.attrArn, encoder.attrArn, anyStorageConfigurationArn, compositionArn],
+        resources: [broadcastStage.attrArn, encoder.attrArn, anyStorageConfigurationArn, compositionArn, ...(hlsChannel ? [hlsChannel.attrArn] : [])],
       }),
     );
     // 名前 → ARN の解決(apps/api/src/resources.ts)。List 系はリソースを絞れない。
@@ -423,7 +438,13 @@ export class DeliveryStack extends Stack {
     );
     recordingFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['ivschat:SendEvent'], resources: [chatRoom.attrArn] }));
     // recordingPrefix が保存されていないときに GetComposition で補完する(R1-21)。
-    recordingFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['ivs:GetComposition'], resources: [compositionArn] }));
+    recordingFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['ivs:GetComposition', ...(hlsChannel ? ['ivs:StopComposition'] : [])], resources: [compositionArn],
+    }));
+    if (hlsChannel) apiFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['ssm:GetParameter'],
+      resources: [`arn:${this.partition}:ssm:${this.region}:${this.account}:parameter${hlsPrivateKeyParameter}`],
+    }));
 
     // 期限切れアーカイブの録画 prefix を消す(R1-22)。Stream の読み取り権限はイベントソースが付与する。
     archiveExpiryFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['s3:ListBucket'], resources: [recordingBucket.bucketArn] }));
@@ -453,7 +474,7 @@ export class DeliveryStack extends Stack {
         code: cloudfront.FunctionCode.fromInline(code),
         runtime: cloudfront.FunctionRuntime.JS_2_0,
       });
-    const cspInput = { region: this.region, cognitoDomain, uploadHost: contentBucket.bucketRegionalDomainName };
+    const cspInput = { region: this.region, cognitoDomain, uploadHost: contentBucket.bucketRegionalDomainName, liveHls: Boolean(hlsChannel) };
     const headersFn = cfFunction('SecurityHeadersFunction', securityHeadersFunctionCode(buildSecurityHeaders(buildCsp(cspInput))));
     const slideHeadersFn = cfFunction(
       'SlideSecurityHeadersFunction',
@@ -609,6 +630,8 @@ export class DeliveryStack extends Stack {
         sources: [s3deploy.Source.asset(props.webDistDir, { exclude: ['index.html', 'config.json'] })],
         destinationBucket: webBucket,
         exclude: ['index.html', 'config.json'],
+        // 配信中のタブが以前の遅延読み込み用アセットを参照できるよう残す。
+        prune: false,
         cacheControl: [s3deploy.CacheControl.fromString('public, max-age=31536000, immutable')],
         logGroup: deploymentLogs,
       });

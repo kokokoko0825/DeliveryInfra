@@ -1,3 +1,4 @@
+import { createPublicKey } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { App, Tags } from 'aws-cdk-lib';
@@ -26,6 +27,9 @@ export function buildApp(app: App, options: BuildOptions = {}) {
     ? path.join(options.publicKeyDir, path.basename(publicKeyPath(config.envName)))
     : path.join(INFRA_ROOT, publicKeyPath(config.envName));
   const pem = options.publicKeyPem ?? (existsSync(keyFile) ? readFileSync(keyFile, 'utf8') : undefined);
+  const hlsKeyFile = path.join(options.publicKeyDir ?? path.join(INFRA_ROOT, 'keys'), `${config.envName}-ivs-playback-public.pem`);
+  const hlsPublicKey = existsSync(hlsKeyFile) ? createPublicKey(readFileSync(hlsKeyFile, 'utf8')) : undefined;
+  if (hlsPublicKey && hlsPublicKey.asymmetricKeyDetails?.namedCurve !== 'secp384r1') throw new Error('IVS playback public key must use P-384');
   const stackName = (name: string) => `${config.prefix}-${name}`;
 
   const waf = new EdgeWafStack(app, stackName('edge-waf'), {
@@ -38,6 +42,7 @@ export function buildApp(app: App, options: BuildOptions = {}) {
     config,
     webAclArn: waf.webAclArn,
     cloudFrontPublicKeyPem: pem === undefined ? undefined : validatePublicKeyPem(pem),
+    hlsPublicKeyPem: hlsPublicKey?.export({ type: 'spki', format: 'pem' }).toString(),
     apiDistDir: options.apiDistDir ?? path.join(REPO_ROOT, 'apps/api/dist'),
     webDistDir: options.webDistDir ?? path.join(REPO_ROOT, 'apps/web/dist'),
   });

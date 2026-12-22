@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { mockClient } from 'aws-sdk-client-mock';
-import { GetCompositionCommand } from '@aws-sdk/client-ivs-realtime';
+import { GetCompositionCommand, StopCompositionCommand } from '@aws-sdk/client-ivs-realtime';
 import { CopyObjectCommand, DeleteObjectsCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { SendEventCommand } from '@aws-sdk/client-ivschat';
 import { GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
@@ -56,6 +56,17 @@ describe('recording handler', () => {
       ExpressionAttributeValues: { ':ended': 'ended', ':arn': 'arn:composition', ':live': 'live', ':endedAt': '2026-01-01T01:00:00.000Z' },
     });
     expect(chat.commandCalls(SendEventCommand).map((call) => call.args[0].input.eventName)).toEqual(['broadcast-ended', 'archives-updated']);
+  });
+
+  it('ends the companion HLS composition without preventing archive registration on a retryable failure', async () => {
+    ddb.on(GetCommand, { Key: { PK: 'COMPOSITION#arn:composition', SK: 'META' } }).resolves({
+      Item: { outputPrefix: 'recording', hlsCompositionArn: 'arn:hls' },
+    });
+    ivs.on(StopCompositionCommand, { arn: 'arn:hls' }).rejectsOnce(new Error('temporary HLS stop failure')).resolves({});
+    await expect(handler(event)).rejects.toThrow('temporary HLS stop failure');
+    expect(ddb.commandCalls(PutCommand)).toHaveLength(1);
+    await expect(handler(event)).resolves.toMatchObject({ archived: true });
+    expect(ivs.commandCalls(StopCompositionCommand, { arn: 'arn:hls' })).toHaveLength(2);
   });
 
   it('resends broadcast-ended when a retry finds the broadcast already ended by this composition (R2-03)', async () => {
