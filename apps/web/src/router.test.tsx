@@ -51,7 +51,7 @@ describe('App routes', () => {
     const config = { region: 'ap-northeast-1', userPoolId: 'pool', userPoolClientId: 'client', corporateMode: true };
     renderPage(<App />, { path: '/corporate', auth: makeAuth({ config, me: makeMe({ role: 'admin' }) }) });
     expect(await screen.findByText('検証受信ページ')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'デフォルトモードへ戻る' })).toHaveAttribute('href', '/watch');
+    expect(screen.getByRole('link', { name: 'デフォルトモードへ戻る' })).toHaveAttribute('href', '/admin/switcher');
     expect(screen.getByRole('link', { name: 'カメラ・マイク送信' })).toHaveAttribute('href', '/corporate/send');
     expect(screen.queryByRole('navigation', { name: 'メインメニュー' })).not.toBeInTheDocument();
   });

@@ -16,13 +16,13 @@ import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import { getSignedCookies } from '@aws-sdk/cloudfront-signer';
 import { BatchGetCommand, PutCommand, type BatchGetCommandOutput } from '@aws-sdk/lib-dynamodb';
 import {
-  ARCHIVE_RETENTION_DAYS, ArchiveIdParamsSchema, ArchiveUpdateRequestSchema, BroadcastStartRequestSchema, canAccess, canRequestPurpose,
+  ARCHIVE_RETENTION_DAYS, ArchiveIdParamsSchema, ArchiveUpdateRequestSchema, BroadcastPublisherRequestSchema, BroadcastStartRequestSchema, BroadcastStopRequestSchema, canAccess, canRequestPurpose,
   ChatCustomEventSchema, CommentSuspensionRequestSchema, VIEWING_MODE_LABELS, containsNgWord, DeviceIdParamsSchema, VenueSignalSchema,
   DisplayNameRequestSchema, InviteUsersRequestSchema, MessageIdParamsSchema, NgWordSchema,
   NgWordRequestSchema, RecentCommentsResponseSchema, ROLES, RoleSchema, SlideIdParamsSchema, SlideOrderRequestSchema,
   SlideUploadSchema, SlideUpdateRequestSchema, StageTokenRequestSchema, UserIdParamsSchema,
   UpdateRoleRequestSchema, SLIDE_MAX_BYTES, STAGE_LIMITS, TOKEN_TTL_SECONDS, COMMENT_HISTORY_LIMIT,
-  type ChatEventName, type Feature, type Role, type StagePurpose, type UserInviteResponse,
+  type BroadcastSource, type StageTokenResponse, type ChatEventName, type Feature, type Role, type StagePurpose, type UserInviteResponse,
 } from '@delivery/shared';
 import { authenticate, TOKEN_VALID_AFTER_SK, type Principal } from './auth';
 import { createClients, type Clients } from './aws';
@@ -47,14 +47,15 @@ export interface FunctionUrlEvent {
 export interface LambdaResponse { statusCode: number; headers: Record<string, string>; body: string; cookies?: string[] }
 interface ApiDependencies { env: Env; clients: Clients; authenticate?: typeof authenticate; now?: () => number }
 type JsonRecord = Record<string, unknown>;
-type DevicePurpose = keyof typeof STAGE_LIMITS;
-interface Lease extends Entity { deviceId: string; userId: string; purpose: DevicePurpose; deviceName: string; ttl: number; participantId?: string; stageArn?: string; replacedDeviceId?: string; corporateCompositionArn?: string }
+const DEVICE_LIMITS = { ...STAGE_LIMITS, program: 1 } as const;
+type DevicePurpose = keyof typeof DEVICE_LIMITS;
+interface Lease extends Entity { deviceId: string; userId: string; purpose: DevicePurpose; deviceName: string; ttl: number; participantId?: string; stageArn?: string; source?: BroadcastSource; replacedDeviceId?: string; corporateCompositionArn?: string }
 
 const LEASE_SECONDS = 45;
 const COOKIE_SECONDS = 60 * 60;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** deviceId は `<purpose>.<slot>.<uuid>`。スロットを埋め込んで Scan せずに引けるようにする（R1-10）。 */
-const DEVICE_ID_PATTERN = /^(camera|mic|slide|corporate)\.([1-9]\d*)\.([0-9a-f-]{36})$/u;
+const DEVICE_ID_PATTERN = /^(camera|mic|slide|corporate|program)\.([1-9]\d*)\.([0-9a-f-]{36})$/u;
 const SAFE_PREFIX_PATTERN = /^[A-Za-z0-9/_-]+$/u;
 /** 確定後の Chat 通知の再試行回数と初回の待ち時間（R4-01）、全体の締め切り（R5-01: API Gateway の 29 秒より十分短くする）。 */
 const NOTIFY_RETRIES = 3;
@@ -189,15 +190,15 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
     return current.userId === principal.userId || principal.role === 'admin';
   }
 
-  async function acquireDevice(principal: Principal, purpose: DevicePurpose, deviceName: string, takeover: boolean, requestId: string): Promise<{ deviceId: string; sk: string }> {
+  async function acquireDevice(principal: Principal, purpose: DevicePurpose, deviceName: string, takeover: boolean, requestId: string, source?: BroadcastSource): Promise<{ deviceId: string; sk: string }> {
     const nowS = nowSeconds();
     const leases = await getDb().query<Lease>(KEYS.devicePk, { skPrefix: `${purpose}#`, consistentRead: true });
     // 同名の稼働中端末: 他人なら拒否。本人でも takeover を明示したときだけ置き換える（R1-18 / R3-02）。
     // 暗黙に置き換えると、同じ端末名の2端末がハートビートのたびに互いを切断し合うため。
-    const sameName = purpose === 'slide' || purpose === 'corporate' ? undefined : leases.find((lease) => lease.ttl > nowS && lease.deviceName === deviceName);
+    const sameName = purpose === 'slide' || purpose === 'corporate' || purpose === 'program' ? undefined : leases.find((lease) => lease.ttl > nowS && lease.deviceName === deviceName);
     if (sameName && sameName.userId !== principal.userId) throw conflict('DEVICE_NAME_IN_USE', 'この端末名は使用中です');
     if (sameName && !takeover) throw conflict('DEVICE_NAME_IN_USE_SELF', 'この端末名はあなたの別の端末で使用中です');
-    const slots = sameName ? [sameName.SK] : Array.from({ length: STAGE_LIMITS[purpose] }, (_, index) => KEYS.deviceSk(purpose, index + 1));
+    const slots = sameName ? [sameName.SK] : Array.from({ length: DEVICE_LIMITS[purpose] }, (_, index) => KEYS.deviceSk(purpose, index + 1));
     for (const sk of slots) {
       const deviceId = `${sk.replace('#', '.')}.${randomUUID()}`;
       let previous: Partial<Lease> | undefined;
@@ -205,7 +206,7 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
         const result = await getClients().ddb.send(new PutCommand({
           TableName: getEnvValue().TABLE_NAME,
           // 引き継ぎ元を残し、置き換えられた端末のハートビートに DEVICE_REPLACED を返せるようにする
-          Item: entity(KEYS.devicePk, sk, { deviceId, purpose, deviceName, userId: principal.userId, ttl: nowS + LEASE_SECONDS, createdAt: iso(now()), ...(sameName ? { replacedDeviceId: sameName.deviceId } : {}) }),
+          Item: entity(KEYS.devicePk, sk, { deviceId, purpose, deviceName, userId: principal.userId, ttl: nowS + LEASE_SECONDS, createdAt: iso(now()), ...(source ? { source } : {}), ...(sameName ? { replacedDeviceId: sameName.deviceId } : {}) }),
           ...(sameName
             ? { ConditionExpression: 'deviceId = :previous', ExpressionAttributeValues: { ':previous': sameName.deviceId } }
             : { ConditionExpression: 'attribute_not_exists(PK) OR #ttl <= :now', ExpressionAttributeNames: { '#ttl': 'ttl' }, ExpressionAttributeValues: { ':now': nowS } }),
@@ -228,21 +229,36 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
       }
       return { deviceId, sk };
     }
+    if (purpose === 'program') throw conflict('PROGRAM_IN_USE', '別のスイッチャーが番組を送信しています');
     throw conflict('DEVICE_LIMIT', '送信端末の上限に達しています');
+  }
+
+  type StageTokenName = StageTokenResponse['tokens'][number]['stage'];
+  async function createStageToken(principal: Principal, stage: StageTokenName, stageArn: string,
+    capability: ParticipantTokenCapability, duration: number, attributes?: Record<string, string>) {
+    const result = await getClients().ivs.send(new CreateParticipantTokenCommand({
+      stageArn, duration, userId: principal.userId, capabilities: [capability], attributes,
+    }));
+    const token = result.participantToken;
+    if (!token?.token || !token.participantId || !token.expirationTime) throw new HttpError(502, 'TOKEN_ISSUE_FAILED', '参加トークンを発行できませんでした');
+    return { stage, token: token.token, participantId: token.participantId, capabilities: token.capabilities ?? [capability], expiresAt: token.expirationTime.toISOString() };
   }
 
   async function issueStageToken(principal: Principal, purpose: StagePurpose, deviceName: string | undefined, takeover: boolean | undefined, requestId: string) {
     if (!canRequestPurpose(principal.role, purpose)) throw forbidden();
     const env = getEnvValue();
-    // switcher は端末枠を使わない（R1-02）。1回の応答の3トークンを Web が使い回す。
+    // 社内モードが使える環境では、番組の送信トークンを専用の共通枠から発行する。
     if (purpose === 'corporate' && !env.CORPORATE_STAGE_ARN) throw notFound();
-    const stagesByPurpose: Record<StagePurpose, [string, string, ParticipantTokenCapability][]> = {
+    type StageAccess = [StageTokenName, string, ParticipantTokenCapability];
+    const switcher: StageAccess[] = [['production', env.STAGE_PRODUCTION_ARN, 'SUBSCRIBE'], ['slide', env.STAGE_SLIDE_ARN, 'SUBSCRIBE']];
+    if (!env.CORPORATE_STAGE_ARN) switcher.push(['broadcast', env.STAGE_BROADCAST_ARN, 'PUBLISH']);
+    const stagesByPurpose: Record<StagePurpose, StageAccess[]> = {
       viewer: [['broadcast', env.STAGE_BROADCAST_ARN, 'SUBSCRIBE']],
       camera: [['production', env.STAGE_PRODUCTION_ARN, 'PUBLISH']],
       mic: [['production', env.STAGE_PRODUCTION_ARN, 'PUBLISH']],
       slide: [['slide', env.STAGE_SLIDE_ARN, 'PUBLISH']],
       corporate: [['corporate', env.CORPORATE_STAGE_ARN ?? '', 'PUBLISH']],
-      switcher: [['production', env.STAGE_PRODUCTION_ARN, 'SUBSCRIBE'], ['slide', env.STAGE_SLIDE_ARN, 'SUBSCRIBE'], ['broadcast', env.STAGE_BROADCAST_ARN, 'PUBLISH']],
+      switcher,
     };
     const resolvedDeviceName = purpose === 'corporate' ? 'CORPORATE' : purpose === 'slide' ? 'SLIDE' : deviceName ?? purpose.toUpperCase();
     const attributes = purpose === 'viewer' ? undefined : { kind: purpose, deviceName: resolvedDeviceName };
@@ -250,20 +266,15 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
       ? await acquireDevice(principal, purpose, resolvedDeviceName, purpose !== 'corporate' && (takeover ?? false), requestId)
       : undefined;
     try {
-      const tokens = await Promise.all(stagesByPurpose[purpose].map(async ([stageName, stageArn, capability]) => {
-        const result = await getClients().ivs.send(new CreateParticipantTokenCommand({
-          stageArn, duration: TOKEN_TTL_SECONDS / 60, userId: principal.userId,
-          capabilities: [capability], attributes,
-        }));
-        const token = result.participantToken;
-        if (!token?.token || !token.participantId || !token.expirationTime) throw new HttpError(502, 'TOKEN_ISSUE_FAILED', '参加トークンを発行できませんでした');
-        return { stage: stageName, stageArn, token: token.token, participantId: token.participantId, capabilities: token.capabilities ?? [capability], expiresAt: token.expirationTime.toISOString() };
-      }));
+      const tokens = await Promise.all(stagesByPurpose[purpose].map(([stage, stageArn, capability]) => (
+        createStageToken(principal, stage, stageArn, capability, TOKEN_TTL_SECONDS / 60, attributes)
+      )));
       if (device) {
         const [published] = tokens;
-        await getDb().update(KEYS.devicePk, device.sk, 'SET participantId = :participantId, stageArn = :stageArn', { ':participantId': published!.participantId, ':stageArn': published!.stageArn, ':deviceId': device.deviceId }, 'deviceId = :deviceId');
+        await getDb().update(KEYS.devicePk, device.sk, 'SET participantId = :participantId, stageArn = :stageArn',
+          { ':participantId': published!.participantId, ':stageArn': stagesByPurpose[purpose][0]![1], ':deviceId': device.deviceId }, 'deviceId = :deviceId');
       }
-      return { tokens: tokens.map(({ stage, token, participantId, capabilities, expiresAt }) => ({ stage, token, participantId, capabilities, expiresAt })), ...(device ? { deviceId: device.deviceId } : {}) };
+      return { tokens, ...(device ? { deviceId: device.deviceId } : {}) };
     } catch (error) {
       if (device) await getDb().delete(KEYS.devicePk, device.sk, 'deviceId = :deviceId', { ':deviceId': device.deviceId }).catch((cleanupError) => {
         console.error(JSON.stringify({ event: 'DEVICE_LEASE_CLEANUP_FAILED', requestId, ...safeErrorDetails(cleanupError), originalError: safeErrorDetails(error) }));
@@ -389,15 +400,43 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
     }
     if (path === '/broadcast' && method === 'GET') {
       const item = await db.get<Entity & JsonRecord>('BROADCAST', 'CURRENT');
-      return success(item ? { id: item.id, title: item.title, status: item.status === 'starting' ? 'idle' : item.status, startedAt: item.startedAt ?? null, endedAt: item.endedAt ?? null, ...(item.status === 'live' && item.hlsCompositionArn && env.HLS_CHANNEL_ARN ? { hlsAvailable: true } : {}) } : null);
+      return success(item ? { id: item.id, title: item.title, status: item.status === 'starting' ? 'idle' : item.status, startedAt: item.startedAt ?? null, endedAt: item.endedAt ?? null, ...(item.source === 'hls' ? { source: 'hls' } : {}), ...(item.status === 'live' && item.hlsCompositionArn && env.HLS_CHANNEL_ARN ? { hlsAvailable: true } : {}) } : null);
+    }
+    if (path === '/broadcast/publisher' && method === 'POST') {
+      adminFeature(principal, 'broadcastManage');
+      if (!env.CORPORATE_STAGE_ARN) throw notFound();
+      const { source } = valid(BroadcastPublisherRequestSchema, body);
+      const current = await db.get<Entity & { status?: string; source?: BroadcastSource }>('BROADCAST', 'CURRENT', true);
+      if ((current?.status === 'starting' || current?.status === 'live') && (current.source ?? 'webrtc') !== source) {
+        throw conflict('BROADCAST_MODE_CONFLICT', '別のモードで番組を配信しています');
+      }
+      const device = await acquireDevice(principal, 'program', 'PROGRAM', false, requestId, source);
+      try {
+        const token = await createStageToken(principal, 'broadcast', env.STAGE_BROADCAST_ARN, 'PUBLISH', 1, { kind: 'switcher', deviceName: 'SWITCHER' });
+        await db.update(KEYS.devicePk, device.sk, 'SET participantId = :participantId, stageArn = :stageArn',
+          { ':participantId': token.participantId, ':stageArn': env.STAGE_BROADCAST_ARN, ':id': device.deviceId }, 'deviceId = :id');
+        return success({ deviceId: device.deviceId, tokens: [token] });
+      } catch (error) {
+        await db.delete(KEYS.devicePk, device.sk, 'deviceId = :id', { ':id': device.deviceId }).catch((cause) => {
+          console.error(JSON.stringify({ event: 'PROGRAM_LEASE_CLEANUP_FAILED', requestId, ...safeErrorDetails(cause) }));
+        });
+        throw error;
+      }
     }
     if (path === '/broadcast/start' && method === 'POST') {
       adminFeature(principal, 'broadcastManage');
-      const { title } = valid(BroadcastStartRequestSchema, body);
+      const { title, source = 'webrtc', publisherId } = valid(BroadcastStartRequestSchema, body);
+      if (env.CORPORATE_STAGE_ARN) {
+        const publisher = publisherId ? await findLease(publisherId) : undefined;
+        if (publisher?.purpose !== 'program' || publisher.userId !== principal.userId || publisher.source !== source ||
+            publisher.stageArn !== env.STAGE_BROADCAST_ARN || !publisher.participantId || publisher.ttl <= nowSeconds()) {
+          throw conflict('PROGRAM_NOT_READY', '番組の送信を準備してから配信を開始してください');
+        }
+      } else if (source === 'hls') throw notFound();
       const startedAt = iso(now());
       const broadcastId = randomUUID();
       try {
-        await db.put(entity('BROADCAST', 'CURRENT', { id: broadcastId, title, status: 'starting', startedAt }), 'attribute_not_exists(PK) OR #status = :ended', { ':ended': 'ended' }, { '#status': 'status' });
+        await db.put(entity('BROADCAST', 'CURRENT', { id: broadcastId, title, status: 'starting', startedAt, source }), 'attribute_not_exists(PK) OR #status = :ended', { ':ended': 'ended' }, { '#status': 'status' });
       } catch (error) {
         if (isConditionalFailure(error)) throw conflict('BROADCAST_LIVE', '配信はすでに開始しています');
         throw error;
@@ -448,11 +487,15 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
       }
       audit(principal, 'broadcast.start');
       await notify('broadcast-started', requestId);
-      return success({ id: broadcastId, title, status: 'live', startedAt, endedAt: null, ...(hlsCompositionArn ? { hlsAvailable: true } : {}) });
+      return success({ id: broadcastId, title, status: 'live', startedAt, endedAt: null, ...(source === 'hls' ? { source } : {}), ...(hlsCompositionArn ? { hlsAvailable: true } : {}) });
     }
     if (path === '/broadcast/stop' && method === 'POST') {
       adminFeature(principal, 'broadcastManage');
-      const broadcast = await db.get<Entity & { status?: string; compositionArn?: string; hlsCompositionArn?: string; id?: string; title?: string; startedAt?: string; endedAt?: string }>('BROADCAST', 'CURRENT');
+      const { source, broadcastId } = valid(BroadcastStopRequestSchema, body);
+      const broadcast = await db.get<Entity & { status?: string; source?: BroadcastSource; compositionArn?: string; hlsCompositionArn?: string; id?: string; title?: string; startedAt?: string; endedAt?: string }>('BROADCAST', 'CURRENT', true);
+      if (broadcast && ((broadcast.source ?? 'webrtc') !== source || (broadcastId && broadcast.id !== broadcastId))) {
+        throw conflict('BROADCAST_MODE_CONFLICT', 'この画面から終了できる番組が見つかりません');
+      }
       if ((broadcast?.status === 'live' || broadcast?.status === 'ended') && broadcast.hlsCompositionArn) {
         try {
           await clients.ivs.send(new StopCompositionCommand({ arn: broadcast.hlsCompositionArn }), { abortSignal: AbortSignal.timeout(3_000) });
@@ -464,7 +507,7 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
         // 前回の停止で通知が届かなかった場合の再試行。終了通知を再送する（重複はクライアントが許容する、R2-03）
         audit(principal, 'broadcast.stop.retry', broadcast.id);
         await notify('broadcast-ended', requestId);
-        return success({ id: broadcast.id, title: broadcast.title, status: 'ended', startedAt: broadcast.startedAt, endedAt: broadcast.endedAt ?? null });
+        return success({ id: broadcast.id, title: broadcast.title, status: 'ended', startedAt: broadcast.startedAt, endedAt: broadcast.endedAt ?? null, ...(source === 'hls' ? { source } : {}) });
       }
       if (!broadcast || broadcast.status !== 'live') throw conflict('BROADCAST_NOT_LIVE', '配信中ではありません');
       if (broadcast.compositionArn) {
@@ -473,10 +516,10 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
         catch (error) { if (!isResourceNotFound(error)) throw error; }
       }
       const endedAt = iso(now());
-      await db.update('BROADCAST', 'CURRENT', 'SET #status = :status, endedAt = :endedAt', { ':status': 'ended', ':endedAt': endedAt }, 'attribute_exists(PK)', { '#status': 'status' });
+      await db.update('BROADCAST', 'CURRENT', 'SET #status = :status, endedAt = :endedAt', { ':status': 'ended', ':endedAt': endedAt, ':id': broadcast.id }, 'id = :id', { '#status': 'status' });
       audit(principal, 'broadcast.stop', broadcast.id);
       await notify('broadcast-ended', requestId);
-      return success({ id: broadcast.id, title: broadcast.title, status: 'ended', startedAt: broadcast.startedAt, endedAt });
+      return success({ id: broadcast.id, title: broadcast.title, status: 'ended', startedAt: broadcast.startedAt, endedAt, ...(source === 'hls' ? { source } : {}) });
     }
     if (path === '/broadcast/stats' && method === 'GET') {
       adminFeature(principal, 'broadcastManage');
@@ -598,7 +641,7 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
         adminFeature(principal, 'switcher');
         const devices = await db.query<Lease>(KEYS.devicePk, { consistentRead: true });
         const nowS = nowSeconds();
-        return success(devices.filter((d) => d.purpose !== 'corporate' && Number(d.ttl) > nowS).map((d) => ({ deviceId: d.deviceId, deviceName: d.deviceName, kind: d.purpose, userId: d.userId, connected: true })));
+        return success(devices.filter((d) => d.purpose !== 'corporate' && d.purpose !== 'program' && Number(d.ttl) > nowS).map((d) => ({ deviceId: d.deviceId, deviceName: d.deviceName, kind: d.purpose, userId: d.userId, connected: true })));
       }
       if (parts.length === 2 && parts[1] === 'names' && method === 'GET') {
         // 端末名の初期値を空いている名前にするため、他人が使用中の名前だけを返す（R3-01）
@@ -614,6 +657,10 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
         const device = await findLease(deviceId);
         if (!device && await wasReplaced(principal, deviceId)) throw conflict('DEVICE_REPLACED', '同じ端末名の別の端末に引き継がれました');
         if (!device || (device.userId !== principal.userId && principal.role !== 'admin')) throw notFound();
+        if (device.purpose === 'program') {
+          adminFeature(principal, 'broadcastManage');
+          if (device.ttl <= nowSeconds()) throw notFound();
+        }
         const ttl = nowSeconds() + LEASE_SECONDS;
         await orNotFound(db.update(device.PK, device.SK, 'SET #ttl = :ttl', { ':ttl': ttl, ':deviceId': deviceId }, 'deviceId = :deviceId', { '#ttl': 'ttl' }));
         return success({ expiresAt: iso(ttl * 1000) });

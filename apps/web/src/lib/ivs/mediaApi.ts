@@ -1,8 +1,8 @@
 /** 送信・スイッチングで使う API 呼び出し（契約は @delivery/shared の zod）。 */
 import {
-  BroadcastResponseSchema, BroadcastSchema, BroadcastStartRequestSchema, DeviceNamesResponseSchema, HeartbeatResponseSchema, StageTokenRequestSchema,
+  BroadcastPublisherResponseSchema, BroadcastResponseSchema, BroadcastSchema, BroadcastStartRequestSchema, BroadcastStopRequestSchema, DeviceNamesResponseSchema, HeartbeatResponseSchema, StageTokenRequestSchema,
   StageTokenResponseSchema, StatusResponseSchema, ViewerCountResponseSchema,
-  type StageName, type StagePurpose, type StageTokenResponse,
+  type BroadcastSource, type StageName, type StagePurpose, type StageTokenResponse,
 } from '@delivery/shared';
 import { apiFetch } from '@/lib/api';
 
@@ -62,10 +62,14 @@ export const releaseDevice = (deviceId: string) =>
 
 export const fetchBroadcast = () => apiFetch('/broadcast', { schema: BroadcastResponseSchema });
 
-export const startBroadcast = (title: string) =>
-  apiFetch('/broadcast/start', { method: 'POST', body: BroadcastStartRequestSchema.parse({ title }), schema: BroadcastSchema });
+export const requestBroadcastPublisher = (source: BroadcastSource) =>
+  apiFetch('/broadcast/publisher', { method: 'POST', body: { source }, schema: BroadcastPublisherResponseSchema });
 
-export const stopBroadcast = () => apiFetch('/broadcast/stop', { method: 'POST', body: {}, schema: BroadcastSchema });
+export const startBroadcast = (title: string, publisher?: { source: BroadcastSource; publisherId: string }) =>
+  apiFetch('/broadcast/start', { method: 'POST', body: BroadcastStartRequestSchema.parse({ title, ...publisher }), schema: BroadcastSchema });
+
+export const stopBroadcast = (program?: { source: BroadcastSource; broadcastId: string }) =>
+  apiFetch('/broadcast/stop', { method: 'POST', body: program ? BroadcastStopRequestSchema.parse(program) : {}, schema: BroadcastSchema });
 
 export const fetchBroadcastStats = () => apiFetch('/broadcast/stats', { schema: ViewerCountResponseSchema });
 

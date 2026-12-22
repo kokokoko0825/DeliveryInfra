@@ -1,14 +1,14 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import type { StageName } from '@delivery/shared';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type RefObject } from 'react';
+import type { BroadcastSource, StageName } from '@delivery/shared';
 import { createManagedSession, type ManagedSession, type ManagedStatus } from '@/lib/ivs/managedSession';
-import { createSwitcherTokens, requestStageTokens } from '@/lib/ivs/mediaApi';
+import { createSwitcherTokens, releaseDevice, requestBroadcastPublisher, requestStageTokens, sendHeartbeat, tokenFor } from '@/lib/ivs/mediaApi';
 import { bitrateKbps, sumOutboundBytes, type ByteSample } from '@/lib/ivs/stats';
 import { holdWakeLock } from '@/lib/ivs/wakeLock';
 import { composeFrame } from './engine/compose';
 import { PROGRAM_FPS, PROGRAM_SIZE } from './engine/layout';
-import { channelOf, gainOf, initialMixerState, mixerReducer, type ChannelId } from './engine/mixer';
+import { channelOf, gainOf, initialMixerState, micChannel, mixerReducer, type ChannelId } from './engine/mixer';
 import { remoteReducer, routeMedia, type ReceiveStage, type RemoteState } from './engine/remote';
-import { STANDBY, type SourceId } from './engine/scene';
+import { cameraSource, STANDBY, type SourceId } from './engine/scene';
 import { healthOf, sameHealth, type SourceHealth } from './engine/sources';
 import { initialSwitcherState, switcherReducer } from './engine/state';
 import { transitionProgress } from './engine/transition';
@@ -31,11 +31,22 @@ export type Levels = { channels: Map<ChannelId, number>; master: number };
  * スイッチング画面の中核。制作用・スライド用ステージを受信し、Canvas 合成 + WebAudio ミックスを配信用ステージへ送る。
  * 判断は engine/ の純粋関数に任せ、ここは配線だけを行う。
  */
-export function useSwitcher() {
+export const HLS_CAMERA = cameraSource('CAM1');
+export const HLS_MIC = 'カメラ・マイク';
+const HLS_CHANNEL = micChannel(HLS_MIC);
+
+export function useSwitcher({ hlsVideo, sourceReady = false, protectPublisher = false }: {
+  hlsVideo?: RefObject<HTMLVideoElement | null>;
+  sourceReady?: boolean;
+  protectPublisher?: boolean;
+} = {}) {
+  const mode: BroadcastSource = hlsVideo ? 'hls' : 'webrtc';
   const [switcher, dispatch] = useReducer(switcherReducer, initialSwitcherState);
   const [mixer, mixerDispatch] = useReducer(mixerReducer, initialMixerState);
   const [remote, remoteDispatch] = useReducer(remoteReducer<MediaStreamTrack>, { entries: [] } satisfies RemoteState<MediaStreamTrack>);
   const routed = useMemo(() => routeMedia(remote), [remote]);
+  const [sourceAudioReady, setSourceAudioReady] = useState(false);
+  const [sourceAudioError, setSourceAudioError] = useState(false);
   const [running, setRunning] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [statuses, setStatuses] = useState<StageStatuses>({ production: 'idle', slide: 'idle', broadcast: 'idle' });
@@ -47,6 +58,15 @@ export function useSwitcher() {
   const switcherToken = useMemo(() => createSwitcherTokens(() => requestStageTokens('switcher')), []);
   const graph = useRef<AudioGraph | null>(null);
   const sessions = useRef<Partial<Record<StageName, ManagedSession>>>({});
+  const publisherId = useRef<string | undefined>(undefined);
+  const programHeartbeat = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
+  const releasePublisher = useCallback(async () => {
+    clearInterval(programHeartbeat.current);
+    programHeartbeat.current = undefined;
+    const id = publisherId.current;
+    publisherId.current = undefined;
+    if (id) await releaseDevice(id).catch(() => undefined);
+  }, []);
   const programTrack = useRef<MediaStreamTrack | null>(null);
   const programCanvas = useRef<HTMLCanvasElement | null>(null);
   const previewCanvas = useRef<HTMLCanvasElement | null>(null);
@@ -54,6 +74,23 @@ export function useSwitcher() {
   latest.current = switcher;
   const standby = useRef<Drawable | null>(null);
   standby.current = standbyImage;
+  const hlsReady = useRef(sourceReady);
+  hlsReady.current = sourceReady;
+
+  useEffect(() => {
+    if (!running || !hlsVideo) return;
+    const element = sourceReady ? hlsVideo.current : null;
+    try {
+      graph.current?.setChannelElement(HLS_CHANNEL, element);
+      if (element) element.muted = false;
+      setSourceAudioReady(Boolean(element && graph.current?.track));
+      setSourceAudioError(false);
+    } catch (error) {
+      setSourceAudioReady(false);
+      setSourceAudioError(true);
+      recordClientDiagnostic(error, 'corporate.audio.attach');
+    }
+  }, [hlsVideo, running, sourceReady]);
 
   const setStatus = useCallback((stage: StageName, status: ManagedStatus) => setStatuses((current) => ({ ...current, [stage]: status })), []);
 
@@ -78,15 +115,20 @@ export function useSwitcher() {
     const audio = graph.current;
     if (!audio) return;
     for (const id of routed.audio.keys()) audio.setGain(id, gainOf(channelOf(mixer, id)));
+    if (hlsVideo) audio.setGain(HLS_CHANNEL, gainOf(channelOf(mixer, HLS_CHANNEL)));
     audio.setMasterGain(gainOf(mixer.master));
-  }, [mixer, routed.audio, running]);
+  }, [hlsVideo, mixer, routed.audio, running]);
 
   // 合成ループ（Worker タイマー駆動。背面タブでも止まらない）
   useEffect(() => {
     if (!running) return undefined;
     const program = programCanvas.current?.getContext('2d') ?? null;
     const preview = previewCanvas.current?.getContext('2d') ?? null;
-    const resolve = (source: SourceId) => (source === STANDBY ? standby.current : registry.element(source));
+    const resolve = (source: SourceId) => {
+      if (source === STANDBY) return standby.current;
+      if (hlsVideo && source === HLS_CAMERA) return hlsReady.current ? hlsVideo.current ?? standby.current : standby.current;
+      return registry.element(source);
+    };
     let frame = 0;
     return startFrameClock(PROGRAM_FPS, () => {
       const now = performance.now();
@@ -97,7 +139,7 @@ export function useSwitcher() {
       // プレビューは半分のフレームレートで十分
       if (preview && frame % 2 === 0) drawFrame(preview, composeFrame(state.preview, null, now), resolve, PROGRAM_SIZE);
     });
-  }, [registry, running]);
+  }, [hlsVideo, registry, running]);
 
   // 接続状態・映像途絶
   useEffect(() => {
@@ -157,13 +199,14 @@ export function useSwitcher() {
     await graph.current.resume();
     if (!standby.current) setStandbyImage(createDefaultStandby(PROGRAM_SIZE));
     setRunning(true);
+    if (hlsVideo) return;
     const production = receive('production');
     const slide = receive('slide');
     sessions.current.production = production;
     sessions.current.slide = slide;
     // 失敗しても再接続は予約される
     await Promise.allSettled([production.start(), slide.start()]);
-  }, [receive, running]);
+  }, [hlsVideo, receive, running]);
 
   const stopPublishing = useCallback(() => {
     sessions.current.broadcast?.stop();
@@ -171,7 +214,8 @@ export function useSwitcher() {
     programTrack.current?.stop();
     programTrack.current = null;
     setPublishing(false);
-  }, []);
+    void releasePublisher();
+  }, [releasePublisher]);
 
   /**
    * 番組（合成映像 + ミックス音声）を配信用ステージへ送り始める。
@@ -179,7 +223,7 @@ export function useSwitcher() {
    */
   const startPublishing = useCallback(async ({ resume = false }: { resume?: boolean } = {}) => {
     // 再開を試行中（再接続待ちを含む）なら重ねて始めない
-    if (resume && sessions.current.broadcast) return;
+    if (resume && sessions.current.broadcast) return publisherId.current;
     const canvas = programCanvas.current;
     const audio = graph.current?.track ?? null;
     if (!canvas || typeof canvas.captureStream !== 'function') throw new Error('このブラウザは番組映像の送信に対応していません');
@@ -190,7 +234,27 @@ export function useSwitcher() {
     if (!video) throw new Error('番組映像を取得できませんでした');
     const tracks = [{ track: video, config: BROADCAST_VIDEO }, ...(audio ? [{ track: audio, config: BROADCAST_AUDIO }] : [])];
     const broadcast = createManagedSession({
-      fetchToken: () => switcherToken('broadcast'), publish: true, subscribe: false, tracks,
+      fetchToken: async () => {
+        if (!protectPublisher) return switcherToken('broadcast');
+        await releasePublisher();
+        if (sessions.current.broadcast !== broadcast) return '';
+        const response = await requestBroadcastPublisher(mode);
+        if (sessions.current.broadcast !== broadcast) {
+          void releaseDevice(response.deviceId).catch(() => undefined);
+          return '';
+        }
+        const id = response.deviceId;
+        publisherId.current = id;
+        programHeartbeat.current = setInterval(() => {
+          void sendHeartbeat(id).catch((error: unknown) => {
+            if (!(error instanceof ApiError) || publisherId.current !== id) return;
+            if (error.status === 404) broadcast.restart();
+            if (error.status === 401 || error.status === 403) stopPublishing();
+          });
+        }, 15_000);
+        return tokenFor(response, 'broadcast');
+      }, publish: true, subscribe: false, tracks,
+      onEnded: () => { if (sessions.current.broadcast === broadcast) stopPublishing(); },
       onStatus: (status) => {
         setStatus('broadcast', status);
         // 再開の再試行が後から成功した場合も送信中にする
@@ -201,25 +265,28 @@ export function useSwitcher() {
     try {
       await broadcast.start();
       // 接続待ちの間に送信を止めていたら送信中にしない
-      if (sessions.current.broadcast === broadcast) setPublishing(true);
+      if (sessions.current.broadcast !== broadcast) throw new Error('番組送信が停止されました');
+      setPublishing(true);
+      return publisherId.current;
     } catch (error) {
       if (!resume) stopPublishing();
       if (resume && !(error instanceof ApiError)) recordClientDiagnostic(error, 'switcher.broadcast.start', { resume: true });
       throw error;
     }
-  }, [setStatus, stopPublishing, switcherToken]);
+  }, [mode, protectPublisher, releasePublisher, setStatus, stopPublishing, switcherToken]);
 
   useEffect(() => () => {
     Object.values(sessions.current).forEach((session) => session?.stop());
     sessions.current = {};
+    void releasePublisher();
     programTrack.current?.stop();
     registry.dispose();
     graph.current?.close();
     graph.current = null;
-  }, [registry]);
+  }, [registry, releasePublisher]);
 
   return {
-    switcher, dispatch, mixer, mixerDispatch, routed, running, publishing, statuses, health, readLevels, bitrate,
+    switcher, dispatch, mixer, mixerDispatch, routed, running, publishing, sourceAudioReady, sourceAudioError, statuses, health, readLevels, bitrate,
     standbyImage, setStandbyImage, programCanvas, previewCanvas, registry, start, startPublishing, stopPublishing,
   };
 }

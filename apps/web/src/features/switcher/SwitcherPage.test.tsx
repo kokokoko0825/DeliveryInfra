@@ -6,11 +6,11 @@ import { clearClientDiagnostics, listClientDiagnostics } from '@/lib/diagnostics
 
 const sessions = vi.hoisted(() => [] as FakeSession[]);
 const api = vi.hoisted(() => ({
-  requestStageTokens: vi.fn(), fetchBroadcast: vi.fn(), startBroadcast: vi.fn(), stopBroadcast: vi.fn(), fetchBroadcastStats: vi.fn(), fetchStatus: vi.fn(),
+  requestStageTokens: vi.fn(), requestBroadcastPublisher: vi.fn(), releaseDevice: vi.fn(), fetchBroadcast: vi.fn(), startBroadcast: vi.fn(), stopBroadcast: vi.fn(), fetchBroadcastStats: vi.fn(), fetchStatus: vi.fn(),
 }));
 const graph = vi.hoisted(() => ({
   track: { kind: 'audio' }, resume: vi.fn(), setChannelTrack: vi.fn(), setGain: vi.fn(), setMasterGain: vi.fn(),
-  levels: vi.fn(() => ({ channels: new Map(), master: 0 })), close: vi.fn(),
+  levels: vi.fn(() => ({ channels: new Map(), master: 0 })), close: vi.fn(), setChannelElement: vi.fn(),
 }));
 const clock = vi.hoisted(() => ({ tick: null as null | (() => void) }));
 const renders = vi.hoisted(() => ({ comments: 0 }));
@@ -26,6 +26,16 @@ vi.mock('@/features/viewer/CommentPanel', () => ({
   },
 }));
 
+vi.mock('@/features/viewer/LiveHlsPlayer', async () => {
+  const { useEffect } = await import('react');
+  return { IvsLivePlayer: ({ videoRef, onPlaybackChange }: {
+    videoRef: React.RefObject<HTMLVideoElement>; onPlaybackChange: (state: 'playing') => void;
+  }) => {
+    useEffect(() => onPlaybackChange('playing'), [onPlaybackChange]);
+    return <video ref={videoRef} aria-label="受信したカメラ映像" />;
+  } };
+});
+const { default: CorporateReceivePage } = await import('@/features/corporate/CorporateReceivePage');
 const { default: SwitcherPage } = await import('./SwitcherPage');
 const { createStageSession } = await import('@/lib/ivs/stage');
 
@@ -50,6 +60,8 @@ beforeEach(() => {
   installMediaGlobals();
   Object.values(graph).forEach((value) => typeof value === 'function' && 'mockClear' in value && value.mockClear());
   graph.resume.mockResolvedValue(undefined);
+  api.requestBroadcastPublisher.mockReset().mockResolvedValue({ ...tokenResponse(['broadcast']), deviceId: 'program.1.test' });
+  api.releaseDevice.mockReset().mockResolvedValue(undefined);
   api.requestStageTokens.mockReset().mockResolvedValue(tokenResponse(['production', 'slide', 'broadcast']));
   api.fetchBroadcast.mockReset().mockResolvedValue(idle);
   api.startBroadcast.mockReset().mockResolvedValue(live);
@@ -57,6 +69,54 @@ beforeEach(() => {
   api.fetchBroadcastStats.mockReset().mockResolvedValue({ viewerCount: 42 });
   api.fetchStatus.mockReset().mockResolvedValue(status);
   HTMLCanvasElement.prototype.captureStream = vi.fn(() => ({ getVideoTracks: () => [new FakeTrack('video')] })) as unknown as typeof HTMLCanvasElement.prototype.captureStream;
+});
+
+describe('Corporate switcher program output', () => {
+  const corporateLive = { ...live, source: 'hls' };
+  const open = () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(<QueryClientProvider client={client}><CorporateReceivePage /></QueryClientProvider>);
+  };
+
+  it('uses the shared mixer and program publisher without subscribing to the production stage', async () => {
+    const original = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...args: Parameters<typeof original>) {
+      if (this.width === 1) return { drawImage: vi.fn(), getImageData: vi.fn() } as unknown as ReturnType<typeof original>;
+      return Reflect.apply(original, this, args) as ReturnType<typeof original>;
+    } as typeof original;
+    try {
+      open();
+      fireEvent.click(screen.getByRole('button', { name: 'スイッチャーを起動' }));
+      const material = await screen.findByLabelText('受信したカメラ映像');
+      expect(graph.setChannelElement).toHaveBeenCalledWith('mic:カメラ・マイク', material);
+      fireEvent.click(await screen.findByRole('button', { name: /^1: カメラ・マイク/ }));
+      fireEvent.click(screen.getByRole('button', { name: /^カット/ }));
+      expect(screen.getByRole('button', { name: /^1: カメラ・マイク.*番組出力中/ })).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('配信タイトル'), { target: { value: '社内配信' } });
+      fireEvent.click(screen.getByRole('button', { name: '配信開始' }));
+      api.startBroadcast.mockResolvedValue(corporateLive);
+      api.fetchBroadcast.mockResolvedValue(corporateLive);
+      fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '配信開始' }));
+      await waitFor(() => expect(api.startBroadcast).toHaveBeenCalledWith('社内配信', { source: 'hls', publisherId: 'program.1.test' }));
+      expect(api.requestBroadcastPublisher).toHaveBeenCalledWith('hls');
+      expect(api.requestStageTokens).not.toHaveBeenCalled();
+      expect(sessionFor('tok-broadcast')?.options.tracks.map((track) => track.track.kind)).toEqual(['video', 'audio']);
+      fireEvent.click(await screen.findByRole('button', { name: '配信終了' }));
+      api.stopBroadcast.mockResolvedValue({ ...corporateLive, status: 'ended' });
+      api.fetchBroadcast.mockResolvedValue({ ...corporateLive, status: 'ended' });
+      fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '配信終了' }));
+      await waitFor(() => expect(api.stopBroadcast).toHaveBeenCalledWith({ source: 'hls', broadcastId: 'b1' }));
+      await waitFor(() => expect(api.releaseDevice).toHaveBeenCalledWith('program.1.test'));
+    } finally { HTMLCanvasElement.prototype.getContext = original; }
+  });
+
+  it('does not show the stop control or resume a default-mode live program', async () => {
+    api.fetchBroadcast.mockResolvedValue(live);
+    open();
+    expect(await screen.findByText('この番組はデフォルトモードから配信中です。')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '配信終了' })).not.toBeInTheDocument();
+    expect(api.requestBroadcastPublisher).not.toHaveBeenCalled();
+  });
 });
 
 describe('SwitcherPage (A-01)', () => {

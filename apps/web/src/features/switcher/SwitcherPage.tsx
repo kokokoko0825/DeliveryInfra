@@ -1,12 +1,13 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { CircleAlert, Keyboard, Power } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { PageHeader } from '@/components/app/PageHeader';
-import { CommentPanel, useAdminModeration } from '@/features/viewer/CommentPanel';
+import { SwitcherComments } from './components/SwitcherComments';
 import { BroadcastPanel } from './components/BroadcastPanel';
 import { PipPanel, StandbyPanel, TransitionPanel } from './components/ControlPanels';
 import { MixerPanel } from './components/MixerPanel';
+import { SwitcherWorkspace } from './components/SwitcherWorkspace';
 import { Monitors } from './components/Monitors';
 import { MultiView, buildTiles } from './components/MultiView';
 import { PreflightPanel } from './components/PreflightPanel';
@@ -31,13 +32,8 @@ function useSlideAlert(health: ReturnType<typeof useSwitcher>['health']) {
   return state.alert;
 }
 
-/** コメント欄（最大100件）は重いので、スイッチング操作による再描画から切り離す（R3-10）。 */
-const SwitcherComments = memo(function SwitcherComments() {
-  return <CommentPanel className="h-[28rem]" moderation={useAdminModeration()} />;
-});
-
-export default function SwitcherPage() {
-  const controller = useSwitcher();
+export default function SwitcherPage({ protectPublisher = false }: { protectPublisher?: boolean }) {
+  const controller = useSwitcher({ protectPublisher });
   const { switcher, dispatch, routed, health, running, setStandbyImage } = controller;
   const [standbyUrl, setStandbyUrl] = useState<string | null>(null);
   const [standbyError, setStandbyError] = useState<string | null>(null);
@@ -110,8 +106,7 @@ export default function SwitcherPage() {
           <AlertDescription>スライド共有が途切れています。カメラか待機画面に切り替えてください（共有側で再共有が必要です）。</AlertDescription>
         </Alert>
       )}
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
-        <div className="min-w-0 space-y-4">
+      <SwitcherWorkspace controls={<>
           <Monitors preview={controller.previewCanvas} program={controller.programCanvas} running={running} />
           <TransitionPanel state={switcher} dispatch={dispatch} />
           <MultiView tiles={tiles} preview={switcher.preview.main} onAir={onAir} standbyUrl={standbyUrl} onSelect={(source) => dispatch({ type: 'SELECT_PREVIEW', source })} />
@@ -121,17 +116,15 @@ export default function SwitcherPage() {
               {SHORTCUT_HELP.map(([key, label]) => [<dt key={`${key}-k`}><kbd>{key}</kbd></dt>, <dd key={`${key}-v`}>{label}</dd>])}
             </dl>
           </details>
-        </div>
-        <aside className="space-y-4">
-          <BroadcastPanel running={running} publishing={controller.publishing} bitrate={controller.bitrate}
+        </>} sidebar={<>
+          <BroadcastPanel protectedPublisher={protectPublisher} running={running} publishing={controller.publishing} bitrate={controller.bitrate}
             startPublishing={controller.startPublishing} stopPublishing={controller.stopPublishing} />
           <MixerPanel state={controller.mixer} dispatch={controller.mixerDispatch} micNames={routed.micNames} connected={new Set(routed.audio.keys())} readLevels={controller.readLevels} running={running} />
           <PipPanel state={switcher} dispatch={dispatch} sources={sources} />
           <StandbyPanel custom={standbyUrl !== null} error={standbyError} onFile={(file) => void chooseStandby(file)} onReset={resetStandby} />
           <PreflightPanel />
           <SwitcherComments />
-        </aside>
-      </div>
+        </>} />
     </div>
   );
 }

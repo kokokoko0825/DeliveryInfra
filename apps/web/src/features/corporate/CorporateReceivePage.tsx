@@ -1,11 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { LiveHlsResponseSchema } from '@delivery/shared';
+import { Power } from 'lucide-react';
 import { PageHeader } from '@/components/app/PageHeader';
 import { Button } from '@/components/ui/button';
-import { LevelMeter } from '@/features/sender/components';
-import { levelPercent, rms } from '@/features/sender/engine/media';
-import { IvsLivePlayer } from '@/features/viewer/LiveHlsPlayer';
-import { apiFetch } from '@/lib/api';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { BroadcastPanel } from '@/features/switcher/components/BroadcastPanel';
+import { TransitionPanel } from '@/features/switcher/components/ControlPanels';
+import { MixerPanel } from '@/features/switcher/components/MixerPanel';
+import { Monitors } from '@/features/switcher/components/Monitors';
+import { MultiView } from '@/features/switcher/components/MultiView';
+import { SwitcherComments } from '@/features/switcher/components/SwitcherComments';
+import { SwitcherWorkspace } from '@/features/switcher/components/SwitcherWorkspace';
+import { micChannel } from '@/features/switcher/engine/mixer';
+import { STANDBY } from '@/features/switcher/engine/scene';
+import { onAirSources } from '@/features/switcher/engine/state';
+import { HLS_CAMERA, HLS_MIC, useSwitcher } from '@/features/switcher/useSwitcher';
+import { IvsLivePlayer, type Playback } from '@/features/viewer/LiveHlsPlayer';
+import { apiFetch, errorMessage } from '@/lib/api';
 import { recordClientEvent } from '@/lib/diagnostics';
 
 async function loadSource(signal: AbortSignal) {
@@ -13,150 +24,75 @@ async function loadSource(signal: AbortSignal) {
   return url;
 }
 
-function ReceiveTest() {
+export default function CorporateReceivePage() {
   const video = useRef<HTMLVideoElement>(null);
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const audio = useRef<{ context: AudioContext; analyser: AnalyserNode; output: GainNode } | null>(null);
-  const drawingChecked = useRef(false);
-  const [source, setSource] = useState(false);
-  const [picture, setPicture] = useState<'waiting' | 'ready' | 'blocked'>('waiting');
-  const [audioReady, setAudioReady] = useState(false);
-  const [listen, setListen] = useState(false);
-  const [audioBlocked, setAudioBlocked] = useState(false);
-  const [level, setLevel] = useState(0);
+  const [available, setAvailable] = useState(false);
+  const [inputError, setInputError] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
+  const controller = useSwitcher({ hlsVideo: video, sourceReady: available, protectPublisher: true });
+  const { running, switcher, dispatch } = controller;
 
-  useEffect(() => {
-    const surface = canvas.current;
-    const input = video.current;
-    const context = surface?.getContext('2d');
-    if (!surface || !input || !context) return undefined;
-    const render = () => {
-      context.fillStyle = '#171717';
-      context.fillRect(0, 0, surface.width, surface.height);
-      if (input.readyState >= 2 && input.videoWidth > 0 && input.videoHeight > 0) {
-        if (!drawingChecked.current || source) {
-          const scale = Math.min(surface.width / input.videoWidth, surface.height / input.videoHeight);
-          const width = input.videoWidth * scale;
-          const height = input.videoHeight * scale;
-          context.drawImage(input, (surface.width - width) / 2, (surface.height - height) / 2, width, height);
-        }
-        if (!drawingChecked.current) {
-          drawingChecked.current = true;
-          try {
-            // Playing a cross-origin video can succeed even if the browser blocks capture.
-            context.getImageData(0, 0, 1, 1);
-            setPicture('ready');
-            recordClientEvent('corporate.video', '素材映像をCanvasに取り込み', { width: input.videoWidth, height: input.videoHeight });
-          } catch {
-            setPicture('blocked');
-            recordClientEvent('corporate.video', '素材映像をCanvasから読み出せません');
-          }
-        }
-        if (!source) context.fillRect(0, 0, surface.width, surface.height);
-      }
-    };
-    render();
-    const interval = setInterval(render, 1000 / 30);
-    return () => clearInterval(interval);
-  }, [source]);
-
-  useEffect(() => {
-    const graph = audio.current;
-    if (!audioReady || !graph) return undefined;
-    const samples = new Float32Array(graph.analyser.fftSize);
-    let observedSignal = false;
-    const timer = setInterval(() => {
-      graph.analyser.getFloatTimeDomainData(samples);
-      const next = levelPercent(rms(samples));
-      setLevel(next);
-      if (next > 0 && !observedSignal) {
-        observedSignal = true;
-        recordClientEvent('corporate.audio', '素材音声をWeb Audioに取り込み');
-      }
-    }, 100);
-    return () => clearInterval(timer);
-  }, [audioReady]);
-
-  useEffect(() => () => {
-    const graph = audio.current;
-    audio.current = null;
-    if (graph) void graph.context.close().catch(() => undefined);
+  const handlePlayback = useCallback((state: Playback) => {
+    setAvailable(false);
+    if (state !== 'playing' || !video.current) return;
+    // プレイヤーで見えるだけではCanvasからの再送が許可されているとは限らない。
+    const sample = document.createElement('canvas');
+    sample.width = 1;
+    sample.height = 1;
+    try {
+      const context = sample.getContext('2d');
+      if (!context) throw new Error('Canvas context is unavailable');
+      context.drawImage(video.current, 0, 0, 1, 1);
+      context.getImageData(0, 0, 1, 1);
+      setInputError(null);
+      setAvailable(true);
+      recordClientEvent('corporate.video', '素材映像をCanvasに取り込み');
+    } catch {
+      setInputError('受信映像を番組へ取り込めませんでした。');
+    }
   }, []);
 
-  const enableAudio = async () => {
-    const input = video.current;
-    if (!input) return;
-    let context: AudioContext | undefined;
-    try {
-      if (!audio.current) {
-        context = new AudioContext();
-        const analyser = context.createAnalyser();
-        const output = context.createGain();
-        output.gain.value = 0;
-        context.createMediaElementSource(input).connect(analyser).connect(output).connect(context.destination);
-        audio.current = { context, analyser, output };
-      }
-      const graph = audio.current;
-      await graph.context.resume();
-      if (audio.current !== graph) return;
-      input.muted = false;
-      setAudioReady(true);
-      setAudioBlocked(false);
-    } catch {
-      if (!audio.current && context) void context.close().catch(() => undefined);
-      setAudioBlocked(true);
-    }
-  };
-
-  const switchTo = (showSource: boolean) => {
-    setSource(showSource);
-    recordClientEvent('corporate.switch', showSource ? '素材を番組プレビューに切り替え' : '待機画面に切り替え');
-  };
-
-  const toggleListen = () => {
-    const graph = audio.current;
-    if (!graph) return;
-    graph.output.gain.value = listen ? 0 : 1;
-    setListen(!listen);
+  const start = async () => {
+    setStarting(true);
+    setInputError(null);
+    try { await controller.start(); }
+    catch (error) { setInputError(errorMessage(error)); }
+    finally { setStarting(false); }
   };
 
   return (
-    <>
-      <div className="grid gap-4 md:grid-cols-2">
-        <section className="space-y-2">
-          <h2 className="font-semibold">受信素材</h2>
-          <IvsLivePlayer videoRef={video} loadUrl={loadSource} corporateTest />
-        </section>
-        <section className="space-y-2">
-          <h2 className="font-semibold">番組プレビュー</h2>
-          <canvas ref={canvas} width={640} height={360} aria-label={source ? '素材の番組プレビュー' : '待機画面の番組プレビュー'} className="aspect-video w-full rounded-xl border bg-neutral-900" />
-          <div className="flex flex-wrap gap-2">
-            <Button disabled={picture !== 'ready' || source} onClick={() => switchTo(true)}>カメラに切り替え</Button>
-            <Button variant="outline" disabled={!source} onClick={() => switchTo(false)}>待機画面に切り替え</Button>
-          </div>
-          {picture === 'blocked' && <p role="alert" className="text-sm">受信映像を番組に取り込めませんでした。ブラウザの診断データを確認してください。</p>}
-        </section>
-      </div>
-      <section className="space-y-3">
-        {audioReady ? (
-          <>
-            <LevelMeter label="受信音声レベル" value={level} />
-            <Button variant="outline" aria-pressed={listen} onClick={toggleListen}>{listen ? '音を止める' : '音を聞く'}</Button>
-          </>
-        ) : <Button variant="outline" disabled={picture === 'waiting'} onClick={() => void enableAudio()}>音声レベルを確認</Button>}
-        {audioBlocked && <p role="alert" className="text-sm">音声レベルを取得できませんでした。もう一度お試しください。</p>}
-      </section>
-    </>
-  );
-}
-
-export default function CorporateReceivePage() {
-  const [receiving, setReceiving] = useState(false);
-  return (
-    <main className="space-y-5">
-      <PageHeader title="素材の受信" description="別端末でカメラ・マイクを送信してから、会社PCで受信を開始してください。番組プレビューはこの端末内に表示されます。"
-        actions={<Button onClick={() => setReceiving(!receiving)}>{receiving ? '受信を停止' : 'HLSで受信を開始'}</Button>} />
-      {receiving && <ReceiveTest />}
+    <main className="space-y-6">
+      <PageHeader title="スイッチング" description="別端末のカメラとマイクをHTTPS/HLSで受け、番組に切り替えて配信します。"
+        actions={!running && <Button disabled={starting} onClick={() => void start()}><Power aria-hidden />スイッチャーを起動</Button>} />
+      {controller.sourceAudioError && <p role="alert" className="text-sm text-destructive">受信音声をミキサーに取り込めませんでした。</p>}
+      {inputError && <p role="alert" className="text-sm text-destructive">{inputError}</p>}
+      <SwitcherWorkspace controls={
+        <>
+          <Monitors preview={controller.previewCanvas} program={controller.programCanvas} running={running} />
+          <TransitionPanel state={switcher} dispatch={dispatch} />
+          <MultiView tiles={[
+            { source: available ? HLS_CAMERA : null, key: '1', label: HLS_MIC, health: available ? 'live' : 'disconnected', stream: null },
+            { source: STANDBY, key: '8', label: '待機画面', health: 'live', stream: null },
+          ]} preview={switcher.preview.main} onAir={onAirSources(switcher)} standbyUrl={null}
+            onSelect={(source) => dispatch({ type: 'SELECT_PREVIEW', source })} />
+          {running && (
+            <Card>
+              <CardHeader><CardTitle>受信素材</CardTitle></CardHeader>
+              <CardContent className="max-w-md">
+                <IvsLivePlayer videoRef={video} loadUrl={loadSource} corporateTest onPlaybackChange={handlePlayback} />
+              </CardContent>
+            </Card>
+          )}
+        </>
+      } sidebar={
+        <>
+          <BroadcastPanel source="hls" protectedPublisher running={running} inputReady={available && controller.sourceAudioReady} publishing={controller.publishing}
+            bitrate={controller.bitrate} startPublishing={controller.startPublishing} stopPublishing={controller.stopPublishing} />
+          <MixerPanel state={controller.mixer} dispatch={controller.mixerDispatch} micNames={[HLS_MIC]}
+            connected={new Set(controller.sourceAudioReady ? [micChannel(HLS_MIC)] : [])} readLevels={controller.readLevels} running={running} includeSlideAudio={false} />
+          <SwitcherComments />
+        </>
+      } />
     </main>
   );
 }

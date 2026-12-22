@@ -25,6 +25,7 @@ class FakeAudioContext {
   createGain() { const gain = node('gain', { gain: { value: 1, setTargetAtTime: vi.fn() } }); this.gains.push(gain); return gain; }
   createAnalyser() { const analyser = node('analyser', { fftSize: 2048 }); this.analysers.push(analyser); return analyser; }
   createMediaStreamDestination() { return { ...node('destination'), stream: new FakeMediaStream([this.destinationTrack]) }; }
+  createMediaElementSource(element: unknown) { const source = { ...node('media-element'), element }; this.sources.push(source); return source; }
   createMediaStreamSource(stream: unknown) { const source = { ...node('source'), stream }; this.sources.push(source); return source; }
 }
 const sinks: { muted: boolean; srcObject: unknown; play: ReturnType<typeof vi.fn> }[] = [];
@@ -70,6 +71,26 @@ describe('createAudioGraph', () => {
     expect(sinks[0]).toMatchObject({ muted: true });
     expect((sinks[0]?.srcObject as FakeMediaStream).tracks).toEqual([mic]);
     expect(sinks[0]?.play).toHaveBeenCalled();
+  });
+
+  it('mixes an HLS player into the program destination and reuses its source after buffering', () => {
+    const graph = createAudioGraph();
+    const context = contexts[0]!;
+    const media = document.createElement('video');
+    graph.setGain('mic:HLS', 0.64);
+    graph.setChannelElement('mic:HLS', media);
+    const source = context.sources[0]!;
+    expect(source).toMatchObject({ name: 'media-element', element: media });
+    expect(source.connect).toHaveBeenCalledWith(context.analysers[1]);
+    expect(source.connect).toHaveBeenCalledWith(context.gains[1]);
+    expect(context.gains[1]?.connect).toHaveBeenCalledWith(context.gains[0]);
+    expect(context.gains[1]?.gain?.value).toBe(0.64);
+    expect(sinks).toHaveLength(0);
+    graph.setChannelElement('mic:HLS', null);
+    expect(source.disconnect).toHaveBeenCalledOnce();
+    graph.setChannelElement('mic:HLS', media);
+    expect(context.sources).toHaveLength(1);
+    expect(source.connect).toHaveBeenCalledWith(context.gains[2]);
   });
 
   it('applies a gain set before the track arrives and smooths later changes', () => {

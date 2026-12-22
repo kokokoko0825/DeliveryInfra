@@ -37,6 +37,11 @@ function Home() {
   return <Navigate to={me ? getPostLoginPath(me.role) : '/login'} replace />;
 }
 
+function DefaultSwitcher() {
+  const { config } = useAuth();
+  return <SwitcherPage protectPublisher={config?.corporateMode === true} />;
+}
+
 export function App() {
   return (
     <Routes>
@@ -61,7 +66,7 @@ export function App() {
           <Route path="/venue/mic" element={guarded('micSend', <Navigate to="/send/mic" replace />)} />
           <Route path="/venue/speaker" element={guarded('venueSpeaker', <VenueSpeakerPage />)} />
           <Route path="/send/slide" element={guarded('slideShare', <SlideSharePage />)} />
-          <Route path="/admin/switcher" element={guarded('switcher', <SwitcherPage />)} />
+          <Route path="/admin/switcher" element={guarded('switcher', <DefaultSwitcher />)} />
           <Route path="/admin/slides" element={guarded('slideManage', <SlidesAdminPage />)} />
           <Route path="/admin/comments" element={guarded('commentModeration', <CommentsAdminPage />)} />
           <Route path="/admin/users" element={guarded('userManage', <UsersAdminPage />)} />

@@ -5,7 +5,13 @@
 import { readAnalyserLevel } from '@/features/sender/audioLevel';
 import type { ChannelId } from '../engine/mixer';
 
-type Channel = { track: MediaStreamTrack; source: MediaStreamAudioSourceNode; gain: GainNode; analyser: AnalyserNode; sink: HTMLAudioElement };
+type Channel = {
+  input: MediaStreamTrack | HTMLMediaElement;
+  source: AudioNode;
+  gain: GainNode;
+  analyser: AnalyserNode;
+  sink?: HTMLAudioElement;
+};
 
 // フェーダー操作でノイズが出ないように少しだけ追従させる
 const GAIN_SMOOTHING_SEC = 0.02;
@@ -17,6 +23,7 @@ export function createAudioGraph() {
   const destination = context.createMediaStreamDestination();
   master.connect(masterAnalyser).connect(destination);
   const channels = new Map<ChannelId, Channel>();
+  const mediaSources = new WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>();
   const gains = new Map<ChannelId, number>();
   const buffer = new Float32Array(1024);
   masterAnalyser.fftSize = buffer.length;
@@ -26,15 +33,25 @@ export function createAudioGraph() {
     if (!channel) return;
     channel.source.disconnect();
     channel.gain.disconnect();
-    channel.sink.srcObject = null;
+    if (channel.sink) channel.sink.srcObject = null;
     channels.delete(id);
+  };
+
+  const connect = (id: ChannelId, input: Channel['input'], source: AudioNode, sink?: HTMLAudioElement) => {
+    const analyser = context.createAnalyser();
+    analyser.fftSize = buffer.length;
+    const gain = context.createGain();
+    gain.gain.value = gains.get(id) ?? 0;
+    source.connect(analyser);
+    source.connect(gain).connect(master);
+    channels.set(id, { input, source, gain, analyser, ...(sink ? { sink } : {}) });
   };
 
   return {
     track: destination.stream.getAudioTracks()[0] ?? null,
     resume: () => context.resume(),
     setChannelTrack(id: ChannelId, track: MediaStreamTrack | null) {
-      if (channels.get(id)?.track === track) return;
+      if (channels.get(id)?.input === track) return;
       remove(id);
       if (!track) return;
       const stream = new MediaStream([track]);
@@ -43,14 +60,18 @@ export function createAudioGraph() {
       sink.muted = true;
       sink.srcObject = stream;
       void sink.play().catch(() => undefined);
-      const source = context.createMediaStreamSource(stream);
-      const analyser = context.createAnalyser();
-      analyser.fftSize = buffer.length;
-      const gain = context.createGain();
-      gain.gain.value = gains.get(id) ?? 0;
-      source.connect(analyser);
-      source.connect(gain).connect(master);
-      channels.set(id, { track, source, gain, analyser, sink });
+      connect(id, track, context.createMediaStreamSource(stream), sink);
+    },
+    setChannelElement(id: ChannelId, media: HTMLMediaElement | null) {
+      if (channels.get(id)?.input === media) return;
+      remove(id);
+      if (!media) return;
+      let source = mediaSources.get(media);
+      if (!source) {
+        source = context.createMediaElementSource(media);
+        mediaSources.set(media, source);
+      }
+      connect(id, media, source);
     },
     setGain(id: ChannelId, value: number) {
       gains.set(id, value);

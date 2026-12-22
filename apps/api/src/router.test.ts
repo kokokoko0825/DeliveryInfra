@@ -291,6 +291,8 @@ describe('isolated corporate HLS trial', () => {
   const corporateEnv = {
     ...env,
     CORPORATE_STAGE_ARN: 'corporate-stage',
+    HLS_CHANNEL_ARN: 'arn:aws:ivs:ap-northeast-1:123456789012:channel/program',
+    HLS_PLAYBACK_URL: 'https://abc.ap-northeast-1.playback.live-video.net/program.m3u8',
     CORPORATE_CHANNEL_ARN: 'arn:aws:ivs:ap-northeast-1:123456789012:channel/corporate',
     CORPORATE_PLAYBACK_URL: 'https://abc.ap-northeast-1.playback.live-video.net/corporate.m3u8',
     HLS_PRIVATE_KEY_PARAMETER: '/test/corporate-hls',
@@ -326,7 +328,6 @@ describe('isolated corporate HLS trial', () => {
       { stageArn: env.STAGE_PRODUCTION_ARN, capabilities: ['PUBLISH'] },
       { stageArn: env.STAGE_PRODUCTION_ARN, capabilities: ['SUBSCRIBE'] },
       { stageArn: env.STAGE_SLIDE_ARN, capabilities: ['SUBSCRIBE'] },
-      { stageArn: env.STAGE_BROADCAST_ARN, capabilities: ['PUBLISH'] },
     ]);
     const microphone = lease('mic#1', { stageArn: env.STAGE_PRODUCTION_ARN, participantId: 'default-microphone' });
     ddb.on(GetCommand, { Key: { PK: 'DEVICE', SK: 'mic#1' } }).resolves({ Item: microphone });
@@ -365,6 +366,43 @@ describe('isolated corporate HLS trial', () => {
     ddb.on(UpdateCommand).rejects(conditionalError());
     expect((await corporate('admin', '/corporate/playback')).statusCode).toBe(409);
     expect(ivs.commandCalls(StopCompositionCommand, { arn: 'composition-arn' })).toHaveLength(1);
+  });
+
+  it('reserves the same exclusive program publisher slot for both modes', async () => {
+    expect((await corporate('viewer', '/broadcast/publisher', { source: 'hls' })).statusCode).toBe(403);
+    expect((await corporate('admin', '/broadcast/publisher', { source: 'hls' })).statusCode).toBe(200);
+    expect(ddb.commandCalls(PutCommand)[0]?.args[0].input.Item).toMatchObject({ PK: 'DEVICE', SK: 'program#1', source: 'hls' });
+    expect(ivs.commandCalls(CreateParticipantTokenCommand)[0]?.args[0].input).toMatchObject({
+      stageArn: env.STAGE_BROADCAST_ARN, duration: 1, capabilities: ['PUBLISH'],
+    });
+    ddb.on(PutCommand).rejects(conditionalError());
+    const busy = await corporate('admin', '/broadcast/publisher', { source: 'webrtc' });
+    expect(data(busy).error?.code).toBe('PROGRAM_IN_USE');
+    expect(ivs.commandCalls(CreateParticipantTokenCommand)).toHaveLength(1);
+  });
+
+  it('blocks the other mode from resuming or stopping an active program', async () => {
+    ddb.on(GetCommand).resolves({ Item: { id: 'program-1', status: 'live', compositionArn: 'recording', hlsCompositionArn: 'hls', source: 'webrtc' } });
+    expect((await corporate('admin', '/broadcast/publisher', { source: 'hls' })).statusCode).toBe(409);
+    expect((await corporate('admin', '/broadcast/stop', { source: 'hls', broadcastId: 'program-1' })).statusCode).toBe(409);
+    expect((await corporate('admin', '/broadcast/stop', { source: 'webrtc', broadcastId: 'previous' })).statusCode).toBe(409);
+    expect(ddb.commandCalls(PutCommand)).toHaveLength(0);
+    expect(ivs.commandCalls(StopCompositionCommand)).toHaveLength(0);
+    expect(ivs.commandCalls(CreateParticipantTokenCommand)).toHaveLength(0);
+  });
+
+  it('uses the existing program stage for both recording and viewing when sourcing the corporate input', async () => {
+    const publisher = lease('program#1', { stageArn: env.STAGE_BROADCAST_ARN, participantId: 'program-participant', source: 'hls' });
+    ddb.on(GetCommand, { Key: { PK: 'DEVICE', SK: 'program#1' } }).resolves({ Item: publisher });
+    const { deviceId: publisherId } = publisher;
+    expect((await corporate('admin', '/broadcast/start', { title: '番組', source: 'webrtc', publisherId })).statusCode).toBe(409);
+    expect((await corporate('admin', '/broadcast/start', { title: '番組', source: 'hls' })).statusCode).toBe(409);
+    expect(ivs.commandCalls(StartCompositionCommand)).toHaveLength(0);
+    const started = await corporate('admin', '/broadcast/start', { title: '番組', source: 'hls', publisherId });
+    expect(data(started)).toMatchObject({ status: 'live', source: 'hls', hlsAvailable: true });
+    expect(ivs.commandCalls(StartCompositionCommand).map(({ args: [command] }) => command.input.stageArn))
+      .toEqual([env.STAGE_BROADCAST_ARN, env.STAGE_BROADCAST_ARN]);
+    expect(ddb.commandCalls(PutCommand)[0]?.args[0].input.Item).toMatchObject({ PK: 'BROADCAST', SK: 'CURRENT', source: 'hls' });
   });
 
   it('keeps the trial out of production device listings and stops it when released', async () => {

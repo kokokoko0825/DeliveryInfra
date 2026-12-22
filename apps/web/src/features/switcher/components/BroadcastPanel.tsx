@@ -1,8 +1,8 @@
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Clock, Gauge, Play, Square, Users } from 'lucide-react';
-import { TitleSchema, VIEWING_MODE_LABELS } from '@delivery/shared';
+import { TitleSchema, VIEWING_MODE_LABELS, type BroadcastSource } from '@delivery/shared';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
@@ -45,38 +45,50 @@ type Props = {
   running: boolean;
   publishing: boolean;
   bitrate: number | null;
-  startPublishing: (options?: { resume?: boolean }) => Promise<void>;
+  source?: BroadcastSource;
+  protectedPublisher?: boolean;
+  inputReady?: boolean;
+  startPublishing: (options?: { resume?: boolean }) => Promise<void | string>;
   stopPublishing: () => void;
 };
 
 /** 配信開始・終了（確認ダイアログ付き F-SW-09）と、経過時間・同時視聴者数・送信ビットレート（F-SW-10）。 */
-export function BroadcastPanel({ running, publishing, bitrate, startPublishing, stopPublishing }: Props) {
+export function BroadcastPanel({ running, publishing, bitrate, source = 'webrtc', protectedPublisher = false, inputReady = true, startPublishing, stopPublishing }: Props) {
   const queryClient = useQueryClient();
   const titleId = useId();
   const [title, setTitle] = useState('');
   const [busy, setBusy] = useState(false);
-  const broadcast = useQuery({ queryKey: queryKeys.broadcast, queryFn: fetchBroadcast });
+  const broadcast = useQuery({ queryKey: queryKeys.broadcast, queryFn: fetchBroadcast, ...(protectedPublisher ? { refetchInterval: 10_000 } : {}) });
   const live = broadcast.data?.status === 'live';
+  const sameSource = (broadcast.data?.source ?? 'webrtc') === source;
   const stats = useQuery({ queryKey: queryKeys.broadcastStats, queryFn: fetchBroadcastStats, enabled: live, refetchInterval: STATS_INTERVAL_MS });
   const now = useNow(live);
+  const observedLive = useRef(false);
   const titleCheck = TitleSchema.safeParse(title);
 
   // 配信中に画面を開き直した場合は番組の送信を再開する。失敗しても送信は止めず、自動で再試行させる（R3-04）
   useEffect(() => {
-    if (running && live && !publishing && !busy) {
+    if (running && inputReady && live && sameSource && !publishing && !busy) {
       startPublishing({ resume: true }).catch((error: unknown) => toast.error(`番組の送信を再開できませんでした。自動で再試行します（${errorMessage(error)}）`));
     }
-  }, [busy, live, publishing, running, startPublishing]);
+  }, [busy, inputReady, live, publishing, running, sameSource, startPublishing]);
+
+  useEffect(() => {
+    if (busy || !protectedPublisher || !broadcast.isSuccess) return;
+    if (observedLive.current && (!live || !sameSource)) stopPublishing();
+    observedLive.current = live && sameSource;
+  }, [broadcast.isSuccess, busy, live, protectedPublisher, sameSource, stopPublishing]);
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: queryKeys.broadcast });
   const start = async () => {
-    if (!titleCheck.success) return;
+    if (!titleCheck.success || !running || !inputReady || busy || live) return;
     setBusy(true);
     let started = false;
     try {
       // 先に配信用ステージへ送り始めてから、録画（コンポジション）を開始する
-      await startPublishing();
-      const broadcast = await startBroadcast(titleCheck.data);
+      const publisherId = await startPublishing();
+      if (protectedPublisher && !publisherId) throw new Error('番組の送信枠を確保できませんでした');
+      const broadcast = publisherId ? await startBroadcast(titleCheck.data, { source, publisherId }) : await startBroadcast(titleCheck.data);
       started = true;
       queryClient.setQueryData(queryKeys.broadcast, broadcast);
       toast.success('配信を開始しました');
@@ -95,7 +107,9 @@ export function BroadcastPanel({ running, publishing, bitrate, startPublishing, 
     setBusy(true);
     try {
       // 状態を先に ended にしてから送信を止める（送信の自動再開を起こさない）
-      queryClient.setQueryData(queryKeys.broadcast, await stopBroadcast());
+      const id = broadcast.data?.id;
+      if (protectedPublisher && !id) return;
+      queryClient.setQueryData(queryKeys.broadcast, protectedPublisher && id ? await stopBroadcast({ source, broadcastId: id }) : await stopBroadcast());
       stopPublishing();
       toast.success('配信を終了しました');
     } catch (error) {
@@ -124,12 +138,12 @@ export function BroadcastPanel({ running, publishing, bitrate, startPublishing, 
         {live && broadcast.data?.hlsAvailable && (
           <p className="text-xs text-muted-foreground">視聴者は視聴ページで{VIEWING_MODE_LABELS.hls}を選べます。</p>
         )}
-        {live ? (
+        {live ? (sameSource ? (
           <ConfirmAction
             trigger={<Button variant="outline" className="h-11 w-full" disabled={busy}><Square aria-hidden />配信終了</Button>}
             title="配信を終了しますか？" description="視聴者への配信と録画が止まります。この操作は取り消せません。" confirmLabel="配信終了"
             onConfirm={() => void stop()} />
-        ) : (
+        ) : <p role="status" className="text-sm">この番組は{VIEWING_MODE_LABELS[broadcast.data?.source ?? 'webrtc']}から配信中です。</p>) : (
           <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor={titleId}>配信タイトル</Label>
@@ -138,7 +152,7 @@ export function BroadcastPanel({ running, publishing, bitrate, startPublishing, 
             </div>
             <AlertDialog>
               <AlertDialogTrigger asChild>
-                <Button className="h-11 w-full" disabled={!running || busy || !titleCheck.success}><Play aria-hidden />配信開始</Button>
+                <Button className="h-11 w-full" disabled={!running || !inputReady || busy || !titleCheck.success}><Play aria-hidden />配信開始</Button>
               </AlertDialogTrigger>
               <AlertDialogContent>
                 <AlertDialogHeader>
@@ -147,11 +161,12 @@ export function BroadcastPanel({ running, publishing, bitrate, startPublishing, 
                 </AlertDialogHeader>
                 <AlertDialogFooter>
                   <AlertDialogCancel className="min-h-11">キャンセル</AlertDialogCancel>
-                  <AlertDialogAction className="min-h-11" onClick={() => void start()}>配信開始</AlertDialogAction>
+                  <AlertDialogAction className="min-h-11" disabled={!inputReady || busy || live} onClick={() => void start()}>配信開始</AlertDialogAction>
                 </AlertDialogFooter>
               </AlertDialogContent>
             </AlertDialog>
             {!running && <p className="text-sm text-muted-foreground">スイッチャーを起動すると配信を開始できます。</p>}
+            {running && !inputReady && <p className="text-sm text-muted-foreground">カメラとマイクを受信すると配信を開始できます。</p>}
           </div>
         )}
       </CardContent>

@@ -57,22 +57,32 @@ function NavGroup({ label, items }: { label: string; items: readonly NavItem[] }
 }
 
 /** ユーザー画面の共通レイアウト。管理者には管理メニューを追加する。スマホではシートで開く。 */
-export function AppLayout() {
+const CORPORATE_NAV: readonly NavItem[] = [
+  { to: '/corporate/receive', label: 'スイッチング', icon: SlidersHorizontal, feature: 'switcher' },
+  { to: '/corporate/send', label: 'カメラ・マイク送信', icon: Camera, feature: 'switcher' },
+  { to: '/watch', label: '配信視聴', icon: Video, feature: 'watch', newTab: true },
+];
+
+export function AppLayout({ corporate = false }: { corporate?: boolean } = {}) {
   const { me, logout, config } = useAuth();
   if (!me) return null;
-  const userItems = USER_NAV.filter((item) => canAccess(me.role, item.feature));
-  const adminItems = ADMIN_NAV.filter((item) => canAccess(me.role, item.feature));
+  const heading = corporate ? VIEWING_MODE_LABELS.hls : 'ライブ配信';
+  const userItems = (corporate ? CORPORATE_NAV : USER_NAV).filter((item) => canAccess(me.role, item.feature));
+  const adminItems = (corporate ? [] : ADMIN_NAV).filter((item) => canAccess(me.role, item.feature));
   return (
     <ChatProvider>
       <SidebarProvider>
-        <Sidebar aria-label="メインメニュー">
+        <Sidebar aria-label={corporate ? "社内モードのメニュー" : "メインメニュー"}>
           <SidebarHeader className="px-4 py-3">
-            <span className="text-base font-semibold">ライブ配信</span>
+            <span className="text-base font-semibold">{heading}</span>
           </SidebarHeader>
           <SidebarContent>
             <NavGroup label="メニュー" items={userItems} />
             <NavGroup label="管理" items={adminItems} />
-            {config?.corporateMode && canAccess(me.role, 'switcher') && (
+            {corporate && <NavGroup label="モード" items={[{
+              to: '/admin/switcher', label: `${VIEWING_MODE_LABELS.webrtc}へ戻る`, icon: SlidersHorizontal, feature: 'switcher', newTab: true,
+            }]} />}
+            {!corporate && config?.corporateMode && canAccess(me.role, 'switcher') && (
               <NavGroup label="モード" items={[{ to: '/corporate', label: VIEWING_MODE_LABELS.hls, icon: MonitorPlay, feature: 'switcher', newTab: true }]} />
             )}
           </SidebarContent>
@@ -91,7 +101,7 @@ export function AppLayout() {
           <header className="sticky top-0 z-10 flex h-14 items-center gap-2 border-b bg-background/95 px-3 backdrop-blur md:hidden">
             <SidebarTrigger className="size-11" aria-label="メニューを開く" />
             <Separator orientation="vertical" className="h-5" />
-            <span className="font-semibold">ライブ配信</span>
+            <span className="font-semibold">{heading}</span>
           </header>
           <div className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 md:px-8 md:py-8">
             <Outlet />

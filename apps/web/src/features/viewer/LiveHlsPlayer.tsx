@@ -11,7 +11,7 @@ import { recordClientEvent } from '@/lib/diagnostics';
 
 const STARTUP_LIMIT_MS = 30_000;
 const STARTUP_RETRY_MS = 3_000;
-type Playback = 'loading' | 'playing' | 'blocked' | 'failed' | 'unsupported';
+export type Playback = 'loading' | 'playing' | 'blocked' | 'failed' | 'unsupported';
 
 export default function LiveHlsPlayer({ broadcastId }: { broadcastId: string }) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -24,10 +24,11 @@ export default function LiveHlsPlayer({ broadcastId }: { broadcastId: string }) 
   return <IvsLivePlayer videoRef={videoRef} loadUrl={loadUrl} />;
 }
 
-export function IvsLivePlayer({ videoRef, loadUrl, corporateTest = false }: {
+export function IvsLivePlayer({ videoRef, loadUrl, corporateTest = false, onPlaybackChange }: {
   videoRef: RefObject<HTMLVideoElement | null>;
   loadUrl: (signal: AbortSignal) => Promise<string>;
   corporateTest?: boolean;
+  onPlaybackChange?: (state: Playback) => void;
 }) {
   const label = corporateTest ? '検証用HLS' : VIEWING_MODE_LABELS.hls;
   const diagnostic = corporateTest ? 'corporate.hls' : 'viewer.hls';
@@ -35,6 +36,8 @@ export function IvsLivePlayer({ videoRef, loadUrl, corporateTest = false }: {
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<Playback>('loading');
   const [sourceMissing, setSourceMissing] = useState(false);
+
+  useEffect(() => onPlaybackChange?.(state), [onPlaybackChange, state]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -77,6 +80,7 @@ export function IvsLivePlayer({ videoRef, loadUrl, corporateTest = false }: {
       setState('blocked');
     };
     const onMediaError = () => fail('media', video.error?.code);
+    const onBuffering = () => { if (started && !finished && corporateTest) setState('loading'); };
 
     if (!isPlayerSupported && !video.canPlayType('application/vnd.apple.mpegurl')) {
       setState('unsupported');
@@ -84,6 +88,7 @@ export function IvsLivePlayer({ videoRef, loadUrl, corporateTest = false }: {
     }
 
     video.addEventListener('playing', onPlaying);
+    video.addEventListener('waiting', onBuffering);
     const prepare = async () => {
       try {
         playbackUrl = await loadUrl(controller.signal);
@@ -128,6 +133,7 @@ export function IvsLivePlayer({ videoRef, loadUrl, corporateTest = false }: {
       clearTimeout(startupTimer);
       clearTimeout(retry);
       video.removeEventListener('playing', onPlaying);
+      video.removeEventListener('waiting', onBuffering);
       video.removeEventListener('error', onMediaError);
       playerRef.current = null;
       player?.delete();

@@ -43,11 +43,11 @@ function useLevels(read: () => Levels, enabled: boolean): Levels {
   return levels;
 }
 
-export function MixerPanel({ state, dispatch, micNames, connected, readLevels, running }: {
-  state: MixerState; dispatch: Dispatch<MixerAction>; micNames: string[]; connected: Set<string>; readLevels: () => Levels; running: boolean;
+export function MixerPanel({ state, dispatch, micNames, connected, readLevels, running, includeSlideAudio = true }: {
+  state: MixerState; dispatch: Dispatch<MixerAction>; micNames: string[]; connected: Set<string>; readLevels: () => Levels; running: boolean; includeSlideAudio?: boolean;
 }) {
   const levels = useLevels(readLevels, running);
-  const channels = [...micNames.map((name) => ({ id: micChannel(name), label: name })), { id: SLIDE_CHANNEL, label: 'PC音声' }];
+  const channels = [...micNames.map((name) => ({ id: micChannel(name), label: name })), ...(includeSlideAudio ? [{ id: SLIDE_CHANNEL, label: 'PC音声' }] : [])];
   return (
     <Card className="gap-4 py-4">
       <CardHeader className="px-4"><CardTitle className="flex items-center gap-2 text-base"><SlidersHorizontal aria-hidden className="size-4" />音声ミキサー</CardTitle></CardHeader>
