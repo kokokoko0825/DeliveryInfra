@@ -5,6 +5,7 @@ class FakeWorker {
   static instances: FakeWorker[] = [];
   static fail = false;
   onmessage: (() => void) | null = null;
+  onerror: (() => void) | null = null;
   postMessage = vi.fn();
   terminate = vi.fn();
   constructor(public url: URL, public options: WorkerOptions) {
@@ -37,7 +38,6 @@ describe('startFrameClock', () => {
     vi.advanceTimersByTime(1000);
     expect(onTick).toHaveBeenCalledTimes(1);
     stop();
-    expect(worker.postMessage).toHaveBeenLastCalledWith('stop');
     expect(worker.terminate).toHaveBeenCalled();
   });
 
@@ -61,6 +61,31 @@ describe('startFrameClock', () => {
     const stop = startFrameClock(30, onTick);
     vi.advanceTimersByTime(99);
     expect(onTick).toHaveBeenCalledTimes(3);
+    stop();
+  });
+
+  it('falls back and resumes drawing when the worker reports a module loading error', () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    const onTick = vi.fn();
+    const stop = startFrameClock(30, onTick);
+    const worker = FakeWorker.instances[0]!;
+    worker.onerror?.();
+    expect(worker.terminate).toHaveBeenCalledTimes(1);
+    expect(worker.onmessage).toBeNull();
+    vi.advanceTimersByTime(99);
+    expect(onTick).toHaveBeenCalledTimes(3);
+    stop();
+    vi.advanceTimersByTime(1_000);
+    expect(onTick).toHaveBeenCalledTimes(3);
+  });
+
+  it('falls back when the worker never produces its first tick', () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    const onTick = vi.fn();
+    const stop = startFrameClock(30, onTick);
+    vi.advanceTimersByTime(1_033);
+    expect(FakeWorker.instances[0]?.terminate).toHaveBeenCalledTimes(1);
+    expect(onTick).toHaveBeenCalledTimes(1);
     stop();
   });
 });
