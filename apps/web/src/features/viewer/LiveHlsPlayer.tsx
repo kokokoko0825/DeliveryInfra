@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { create, isPlayerSupported, PlayerEventType, PlayerState, type MediaPlayer } from 'amazon-ivs-player';
 import workerUrl from 'amazon-ivs-player/dist/assets/amazon-ivs-wasmworker.min.js?url';
 import wasmUrl from 'amazon-ivs-player/dist/assets/amazon-ivs-wasmworker.min.wasm?url';
-import { LiveHlsResponseSchema } from '@delivery/shared';
+import { LiveHlsResponseSchema, VIEWING_MODE_LABELS } from '@delivery/shared';
 import { Button } from '@/components/ui/button';
 import { apiFetch } from '@/lib/api';
 import { recordClientEvent } from '@/lib/diagnostics';
@@ -37,7 +37,7 @@ export default function LiveHlsPlayer({ broadcastId }: { broadcastId: string }) 
       controller.abort();
       clearTimeout(startupTimer);
       clearTimeout(retry);
-      recordClientEvent('viewer.hls', '互換モードの再生に失敗', { phase, code });
+      recordClientEvent('viewer.hls', `${VIEWING_MODE_LABELS.hls}の再生に失敗`, { phase, code });
       setState('failed');
     };
     const load = () => {
@@ -49,7 +49,7 @@ export default function LiveHlsPlayer({ broadcastId }: { broadcastId: string }) 
       if (finished) return;
       clearTimeout(startupTimer);
       clearTimeout(retry);
-      if (!started) recordClientEvent('viewer.hls', '互換モードの再生を開始');
+      if (!started) recordClientEvent('viewer.hls', `${VIEWING_MODE_LABELS.hls}の再生を開始`);
       started = true;
       setState('playing');
     };
@@ -122,15 +122,15 @@ export default function LiveHlsPlayer({ broadcastId }: { broadcastId: string }) 
 
   return (
     <div className="space-y-2">
-      <video ref={videoRef} className="aspect-video w-full rounded-xl border bg-muted" aria-label="配信映像（互換モード）"
+      <video ref={videoRef} className="aspect-video w-full rounded-xl border bg-muted" aria-label={`配信映像（${VIEWING_MODE_LABELS.hls}）`}
         controls controlsList="nodownload" muted autoPlay playsInline crossOrigin="anonymous" />
-      {state === 'loading' && <p role="status" className="text-sm">互換モードで映像と音声を読み込んでいます…</p>}
+      {state === 'loading' && <p role="status" className="text-sm">{VIEWING_MODE_LABELS.hls}で映像と音声を読み込んでいます…</p>}
       {state === 'blocked' && <Button variant="outline" onClick={() => playerRef.current?.play()}>再生する</Button>}
-      {state === 'unsupported' && <p role="alert" className="text-sm">このブラウザは互換モードの再生に対応していません。</p>}
+      {state === 'unsupported' && <p role="alert" className="text-sm">このブラウザは{VIEWING_MODE_LABELS.hls}の再生に対応していません。</p>}
       {state === 'failed' && (
         <div className="flex flex-wrap items-center gap-2">
-          <p role="alert" className="text-sm">互換モードの再生を開始または継続できませんでした。</p>
-          <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>互換モードで再試行</Button>
+          <p role="alert" className="text-sm">{VIEWING_MODE_LABELS.hls}の再生を開始または継続できませんでした。</p>
+          <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>{VIEWING_MODE_LABELS.hls}で再試行</Button>
         </div>
       )}
     </div>

@@ -40,6 +40,7 @@ export type ApiError = z.infer<typeof ApiErrorSchema>;
 export const ApiErrorResponseSchema = ApiErrorSchema;
 export const MeResponseSchema = z.object({ userId: z.string(), email: z.string().email(), role: RoleSchema, loginMethod: z.string(), displayName: DisplayNameSchema.nullable(), commentSuspended: z.boolean() });
 export const BroadcastSchema = z.object({ id: z.string(), title: z.string(), status: z.enum(['idle', 'live', 'ended']), startedAt: z.string().datetime().nullable(), endedAt: z.string().datetime().nullable(), hlsAvailable: z.boolean().optional() });
+export const VIEWING_MODE_LABELS = { webrtc: 'デフォルトモード', hls: '社内モード' } as const;
 export const BroadcastResponseSchema = BroadcastSchema.nullable();
 export const LiveHlsResponseSchema = z.object({
   url: z.string().url().refine((value) => {

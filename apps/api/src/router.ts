@@ -17,7 +17,7 @@ import { getSignedCookies } from '@aws-sdk/cloudfront-signer';
 import { BatchGetCommand, PutCommand, type BatchGetCommandOutput } from '@aws-sdk/lib-dynamodb';
 import {
   ARCHIVE_RETENTION_DAYS, ArchiveIdParamsSchema, ArchiveUpdateRequestSchema, BroadcastStartRequestSchema, canAccess, canRequestPurpose,
-  ChatCustomEventSchema, CommentSuspensionRequestSchema, containsNgWord, DeviceIdParamsSchema, VenueSignalSchema,
+  ChatCustomEventSchema, CommentSuspensionRequestSchema, VIEWING_MODE_LABELS, containsNgWord, DeviceIdParamsSchema, VenueSignalSchema,
   DisplayNameRequestSchema, InviteUsersRequestSchema, MessageIdParamsSchema, NgWordSchema,
   NgWordRequestSchema, RecentCommentsResponseSchema, ROLES, RoleSchema, SlideIdParamsSchema, SlideOrderRequestSchema,
   SlideUploadSchema, SlideUpdateRequestSchema, StageTokenRequestSchema, UserIdParamsSchema,
@@ -343,7 +343,7 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
       const broadcastId = new URLSearchParams(event.rawQueryString).get('broadcastId');
       const { HLS_CHANNEL_ARN: channelArn, HLS_PLAYBACK_URL: playbackUrl, HLS_PRIVATE_KEY_PARAMETER: keyParameter } = env;
       if (!current?.hlsCompositionArn || current.status !== 'live' || current.id !== broadcastId || !channelArn || !playbackUrl || !keyParameter) {
-        throw new HttpError(404, 'LIVE_HLS_UNAVAILABLE', '互換モードで視聴できる配信はありません');
+        throw new HttpError(404, 'LIVE_HLS_UNAVAILABLE', `${VIEWING_MODE_LABELS.hls}で視聴できる配信はありません`);
       }
       return success({ url: await createLiveHlsUrl(clients.ssm, keyParameter, channelArn, playbackUrl, now()) });
     }

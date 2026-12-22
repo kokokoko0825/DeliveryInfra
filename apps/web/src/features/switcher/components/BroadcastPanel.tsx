@@ -2,7 +2,7 @@ import { useEffect, useId, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Clock, Gauge, Play, Square, Users } from 'lucide-react';
-import { TitleSchema } from '@delivery/shared';
+import { TitleSchema, VIEWING_MODE_LABELS } from '@delivery/shared';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
@@ -118,9 +118,12 @@ export function BroadcastPanel({ running, publishing, bitrate, startPublishing, 
       <CardContent className="space-y-4 px-4">
         <dl className="grid grid-cols-3 gap-3">
           <Stat icon={<Clock aria-hidden className="size-3.5" />} label="経過時間" value={live ? formatElapsed(broadcast.data?.startedAt ?? null, now) : '—'} />
-          <Stat icon={<Users aria-hidden className="size-3.5" />} label="同時視聴者" value={live && stats.data ? `${stats.data.viewerCount}人` : '—'} />
+          <Stat icon={<Users aria-hidden className="size-3.5" />} label={live && broadcast.data?.hlsAvailable ? `同時視聴者（${VIEWING_MODE_LABELS.webrtc}）` : '同時視聴者'} value={live && stats.data ? `${stats.data.viewerCount}人` : '—'} />
           <Stat icon={<Gauge aria-hidden className="size-3.5" />} label="送信" value={publishing ? formatBitrate(bitrate) : '—'} />
         </dl>
+        {live && broadcast.data?.hlsAvailable && (
+          <p className="text-xs text-muted-foreground">視聴者は視聴ページで{VIEWING_MODE_LABELS.hls}を選べます。</p>
+        )}
         {live ? (
           <ConfirmAction
             trigger={<Button variant="outline" className="h-11 w-full" disabled={busy}><Square aria-hidden />配信終了</Button>}

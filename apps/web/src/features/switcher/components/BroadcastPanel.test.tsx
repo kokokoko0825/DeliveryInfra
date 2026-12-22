@@ -37,6 +37,13 @@ describe('BroadcastPanel start (R4-01)', () => {
     expect(props.stopPublishing).not.toHaveBeenCalled();
   });
 
+  it('uses the same viewing mode names as the watch page', async () => {
+    api.fetchBroadcast.mockResolvedValue({ ...live, hlsAvailable: true });
+    renderPage(<BroadcastPanel running publishing bitrate={100} startPublishing={vi.fn()} stopPublishing={vi.fn()} />);
+    expect(await screen.findByText('同時視聴者（デフォルトモード）')).toBeInTheDocument();
+    expect(screen.getByText('視聴者は視聴ページで社内モードを選べます。')).toBeInTheDocument();
+  });
+
   it('stops publishing when the start API fails', async () => {
     api.startBroadcast.mockRejectedValue(new Error('処理に失敗しました'));
     const props = await start();

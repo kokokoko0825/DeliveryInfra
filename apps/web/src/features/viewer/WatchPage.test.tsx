@@ -62,12 +62,12 @@ describe('WatchPage (U-01)', () => {
     const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
     const { unmount } = renderPage(<WatchPage />);
     try {
-      fireEvent.click(await screen.findByRole('button', { name: /互換モード/ }));
-      expect(await screen.findByLabelText('配信映像（互換モード）')).toBeInTheDocument();
+      fireEvent.click(await screen.findByRole('button', { name: '社内モード' }));
+      expect(await screen.findByLabelText('配信映像（社内モード）')).toBeInTheDocument();
       expect(stage.useViewerStage).toHaveBeenLastCalledWith(false);
-      fireEvent.click(screen.getByRole('button', { name: '低遅延' }));
+      fireEvent.click(screen.getByRole('button', { name: 'デフォルトモード' }));
       expect(stage.useViewerStage).toHaveBeenLastCalledWith(true);
-      expect(screen.queryByLabelText('配信映像（互換モード）')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText('配信映像（社内モード）')).not.toBeInTheDocument();
     } finally {
       unmount();
       load.mockRestore();

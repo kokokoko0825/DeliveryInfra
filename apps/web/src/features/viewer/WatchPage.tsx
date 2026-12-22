@@ -1,7 +1,7 @@
 import { lazy, Suspense, useState } from 'react';
 import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
-import { BroadcastResponseSchema, ViewerCountResponseSchema } from '@delivery/shared';
+import { BroadcastResponseSchema, VIEWING_MODE_LABELS, ViewerCountResponseSchema } from '@delivery/shared';
 import { Clock, SlidersHorizontal, Users } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -34,13 +34,13 @@ function WaitingScreen({ ended }: { ended: boolean }) {
   );
 }
 
-function AdminTools({ live }: { live: boolean }) {
+function AdminTools({ live, hlsAvailable }: { live: boolean; hlsAvailable: boolean }) {
   const stats = useQuery({ queryKey: queryKeys.broadcastStats, queryFn: fetchStats, enabled: live, refetchInterval: 15_000 });
   return (
     <div className="flex flex-wrap items-center gap-3">
       {live && (
         <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
-          <Users className="size-4" aria-hidden />同時視聴者数 {stats.data?.viewerCount ?? '—'} 人
+          <Users className="size-4" aria-hidden />同時視聴者数{hlsAvailable && `（${VIEWING_MODE_LABELS.webrtc}）`} {stats.data?.viewerCount ?? '—'} 人
         </span>
       )}
       <Button asChild variant="outline" className="min-h-11">
@@ -81,19 +81,20 @@ export default function WatchPage() {
           {live && (usingHls || state === 'connected') && <Badge className="px-2 py-1">LIVE</Badge>}
           {live && !usingHls && state !== 'connected' && <Badge variant="secondary" role="status">{state === 'reconnecting' ? '再接続中…' : '接続中…'}</Badge>}
         </div>
-        {isAdmin && <AdminTools live={live} />}
+        {isAdmin && <AdminTools live={live} hlsAvailable={hlsAvailable} />}
         {hlsAvailable && (
           <div className="flex flex-wrap items-center gap-2" role="group" aria-label="視聴モード">
             <Button size="sm" variant={usingHls ? 'outline' : 'secondary'} aria-pressed={!usingHls} onClick={() => setPreferHls(false)}>
-              低遅延
+              {VIEWING_MODE_LABELS.webrtc}
             </Button>
             <Button size="sm" variant={usingHls ? 'secondary' : 'outline'} aria-pressed={usingHls} onClick={() => setPreferHls(true)}>
-              互換モード（数秒遅れ）
+              {VIEWING_MODE_LABELS.hls}
             </Button>
+            <p className="basis-full text-sm text-muted-foreground">{VIEWING_MODE_LABELS.hls}は映像と音声が数秒遅れます。</p>
           </div>
         )}
         {usingHls && broadcastId ? (
-          <Suspense fallback={<p role="status">互換モードを準備しています…</p>}>
+          <Suspense fallback={<p role="status">{VIEWING_MODE_LABELS.hls}を準備しています…</p>}>
             <LiveHlsPlayer key={broadcastId} broadcastId={broadcastId} />
           </Suspense>
         ) : live ? <VideoPlayer stream={stream} /> : broadcast.isError && !broadcast.data ? (
@@ -113,7 +114,7 @@ export default function WatchPage() {
                 )}
               </p>
             )}
-            {usingHls && <p>視聴モードはHTTPS/HLSです</p>}
+            {usingHls && <p>{VIEWING_MODE_LABELS.hls}（HTTPS/HLS）</p>}
             {broadcast.isError && <p>配信状況APIの取得に失敗しました。</p>}
             <DiagnosticExportButton />
           </details>
