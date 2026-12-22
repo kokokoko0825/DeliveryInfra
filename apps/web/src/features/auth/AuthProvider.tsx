@@ -52,8 +52,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setTokenProvider(getAccessToken);
     setUnauthorizedHandler(signOutLocally);
     loadRuntimeConfig()
+      .catch((cause: unknown) => {
+        if (!active) return null;
+        recordClientDiagnostic(cause, 'auth.config.retry');
+        return loadRuntimeConfig();
+      })
       .then((loaded) => {
-        if (!active) return;
+        if (!active || !loaded) return;
         configureAuth(loaded);
         setConfig(loaded);
         void refresh();

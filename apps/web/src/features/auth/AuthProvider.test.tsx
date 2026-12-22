@@ -81,6 +81,15 @@ describe('AuthProvider', () => {
     expect(screen.getByText('error:ロール設定が不正です')).toBeInTheDocument();
   });
 
+  it('retries runtime config before giving up on authentication', async () => {
+    mocks.loadRuntimeConfig.mockRejectedValueOnce(new Error('network unavailable'));
+    mocks.getAccessToken.mockResolvedValue(undefined);
+    renderProvider();
+    expect(await screen.findByText('status:signedOut')).toBeInTheDocument();
+    expect(mocks.loadRuntimeConfig).toHaveBeenCalledTimes(2);
+    expect(mocks.configureAuth).toHaveBeenCalledWith(config);
+  });
+
   it('reports config load failures', async () => {
     mocks.loadRuntimeConfig.mockRejectedValue(new Error('設定ファイルを読み込めませんでした'));
     renderProvider();

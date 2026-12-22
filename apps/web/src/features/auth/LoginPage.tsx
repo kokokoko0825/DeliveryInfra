@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
+import { DiagnosticExportButton } from '@/components/app/DiagnosticExportButton';
 import { AuthShell } from '@/components/app/AuthShell';
 import { ErrorText, LoadingView } from '@/components/app/StatusView';
 import { authErrorMessage, loginWithEmail, loginWithOkta } from '@/lib/auth';
@@ -26,6 +27,17 @@ export default function LoginPage() {
   const form = useForm<LoginValues>({ resolver: zodResolver(LoginSchema), defaultValues: { email: '', password: '' } });
 
   if (status === 'loading') return <LoadingView />;
+  if (status === 'error' && !config) {
+    return (
+      <AuthShell title="ログイン" description="認証設定を読み込めませんでした。">
+        <div className="space-y-3">
+          <p role="alert" className="text-sm text-destructive">ページを再読み込みして、もう一度お試しください。</p>
+          <Button onClick={() => window.location.reload()}>再読み込み</Button>
+          <DiagnosticExportButton />
+        </div>
+      </AuthShell>
+    );
+  }
   if (status === 'signedIn' && me) return <Navigate to={me.displayName ? getPostLoginPath(me.role) : '/display-name'} replace />;
 
   const onSubmit = async ({ email, password }: LoginValues) => {
