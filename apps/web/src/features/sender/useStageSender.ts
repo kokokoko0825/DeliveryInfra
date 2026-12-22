@@ -10,8 +10,8 @@ import { classifyError, initialSenderState, isActive, senderReducer, type Sender
 
 export const HEARTBEAT_INTERVAL_MS = 15_000;
 
-type SenderPurpose = 'camera' | 'mic' | 'slide';
-const STAGE_OF: Record<SenderPurpose, StageName> = { camera: 'production', mic: 'production', slide: 'slide' };
+type SenderPurpose = 'camera' | 'mic' | 'slide' | 'corporate';
+const STAGE_OF: Record<SenderPurpose, StageName | 'corporate'> = { camera: 'production', mic: 'production', slide: 'slide', corporate: 'corporate' };
 
 /** 再接続中に受けたら取り合わずに止めるエラー（端末名が他の端末に使われている）。 */
 const NAME_TAKEN: readonly SenderErrorKind[] = ['nameInUse', 'nameInUseSelf'];

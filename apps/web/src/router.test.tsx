@@ -4,6 +4,8 @@ import type { Role } from '@delivery/shared';
 import { makeAuth, makeMe, renderPage } from '@/test/render';
 
 const page = (name: string) => ({ default: () => <p>{name}</p> });
+vi.mock('./features/corporate/CorporateSendPage', () => page('検証送信ページ'));
+vi.mock('./features/corporate/CorporateReceivePage', () => page('検証受信ページ'));
 vi.mock('./features/viewer/WatchPage', () => page('視聴ページ'));
 vi.mock('./features/sender/CameraSendPage', () => page('カメラ送信ページ'));
 vi.mock('./features/sender/MicSendPage', () => page('マイク送信ページ'));
@@ -43,6 +45,28 @@ describe('App routes', () => {
   it('allows admins into admin pages', async () => {
     open('/admin/switcher', 'admin');
     expect(await screen.findByText('スイッチングページ')).toBeInTheDocument();
+  });
+
+  it('uses dedicated corporate routes and navigation for the staging admin', async () => {
+    const config = { region: 'ap-northeast-1', userPoolId: 'pool', userPoolClientId: 'client', corporateMode: true };
+    renderPage(<App />, { path: '/corporate', auth: makeAuth({ config, me: makeMe({ role: 'admin' }) }) });
+    expect(await screen.findByText('検証受信ページ')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'デフォルトモードへ戻る' })).toHaveAttribute('href', '/watch');
+    expect(screen.getByRole('link', { name: 'カメラ・マイク送信' })).toHaveAttribute('href', '/corporate/send');
+    expect(screen.queryByRole('navigation', { name: 'メインメニュー' })).not.toBeInTheDocument();
+  });
+
+  it('opens the admin mode link in another tab to preserve the current default page', async () => {
+    const config = { region: 'ap-northeast-1', userPoolId: 'pool', userPoolClientId: 'client', corporateMode: true };
+    renderPage(<App />, { path: '/admin/switcher', auth: makeAuth({ config, me: makeMe({ role: 'admin' }) }) });
+    const link = await screen.findByRole('link', { name: '社内モード' });
+    expect(link).toHaveAttribute('href', '/corporate');
+    expect(link).toHaveAttribute('target', '_blank');
+  });
+
+  it('rejects a viewer opening a corporate route directly', async () => {
+    open('/corporate/send', 'viewer');
+    expect(await screen.findByRole('heading', { name: 'このページを表示する権限がありません' })).toBeInTheDocument();
   });
 
   it('shows not found inside the layout', async () => {

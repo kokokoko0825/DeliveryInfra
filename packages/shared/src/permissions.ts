@@ -3,13 +3,13 @@ import { z } from 'zod';
 export const ROLES = ['admin', 'camera', 'audio', 'presenter', 'viewer'] as const;
 export const RoleSchema = z.enum(ROLES);
 export type Role = z.infer<typeof RoleSchema>;
-export const StagePurposeSchema = z.enum(['viewer', 'camera', 'mic', 'slide', 'switcher']);
+export const StagePurposeSchema = z.enum(['viewer', 'camera', 'mic', 'slide', 'switcher', 'corporate']);
 export type StagePurpose = z.infer<typeof StagePurposeSchema>;
 export const ROLE_PURPOSES: Record<Role, readonly StagePurpose[]> = {
-  admin: ['viewer', 'camera', 'mic', 'slide', 'switcher'], camera: ['viewer', 'camera'],
+  admin: ['viewer', 'camera', 'mic', 'slide', 'switcher', 'corporate'], camera: ['viewer', 'camera'],
   audio: ['viewer', 'mic'], presenter: ['viewer', 'slide'], viewer: ['viewer'],
 };
-export const STAGE_LIMITS = { camera: 6, mic: 5, slide: 1 } as const;
+export const STAGE_LIMITS = { camera: 6, mic: 5, slide: 1, corporate: 1 } as const;
 export const canRequestPurpose = (role: Role, purpose: StagePurpose): boolean => ROLE_PURPOSES[role].includes(purpose);
 
 export const FEATURES = ['watch', 'archives', 'cameraSend', 'micSend', 'venueSpeaker', 'slideShare', 'switcher', 'broadcastManage', 'slideManage', 'commentModeration', 'userManage'] as const;

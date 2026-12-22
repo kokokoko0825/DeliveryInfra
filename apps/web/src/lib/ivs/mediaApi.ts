@@ -17,7 +17,7 @@ export const fetchDeviceNamesInUse = (purpose: 'camera' | 'mic') =>
   apiFetch(`/devices/names?purpose=${purpose}`, { schema: DeviceNamesResponseSchema });
 
 /** 応答から指定ステージのトークンを取り出す（配列順には依存しない）。 */
-export function tokenFor(response: StageTokenResponse, stage: StageName): string {
+export function tokenFor(response: StageTokenResponse, stage: StageTokenResponse['tokens'][number]['stage']): string {
   const found = response.tokens.find((token) => token.stage === stage);
   if (!found) throw new Error(`${stage} ステージのトークンがありません`);
   return found.token;

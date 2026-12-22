@@ -12,6 +12,9 @@ import { AppLayout } from './components/app/AppLayout';
 import { LoadingView } from './components/app/StatusView';
 
 // 画面ごとに分割して読み込む（視聴者のスマホで送信・スイッチング用 SDK を読まないため）
+const CorporateLayout = lazy(() => import('./features/corporate/CorporateLayout'));
+const CorporateSendPage = lazy(() => import('./features/corporate/CorporateSendPage'));
+const CorporateReceivePage = lazy(() => import('./features/corporate/CorporateReceivePage'));
 const WatchPage = lazy(() => import('./features/viewer/WatchPage'));
 const SlidesPage = lazy(() => import('./features/slides/SlidesPage'));
 const ArchivesPage = lazy(() => import('./features/archives/ArchivesPage'));
@@ -42,6 +45,11 @@ export function App() {
       <Route path="/password" element={<PasswordPage />} />
       <Route path="/display-name" element={<RequireAuth requireDisplayName={false}><DisplayNamePage /></RequireAuth>} />
       <Route element={<RequireAuth />}>
+        <Route path="/corporate" element={guarded('switcher', <CorporateLayout />)}>
+          <Route index element={<Navigate to="receive" replace />} />
+          <Route path="send" element={<CorporateSendPage />} />
+          <Route path="receive" element={<CorporateReceivePage />} />
+        </Route>
         <Route element={<AppLayout />}>
           <Route index element={<Home />} />
           <Route path="/watch" element={guarded('watch', <WatchPage />)} />

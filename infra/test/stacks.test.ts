@@ -37,7 +37,7 @@ function synth(context: Record<string, string>, options: { built?: boolean; key?
   const dirs = fixtures();
   if (options.hls) {
     const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
-    writeFileSync(path.join(dirs.keys, 'stg-ivs-playback-public.pem'), publicKey.export({ type: 'spki', format: 'pem' }));
+    writeFileSync(path.join(dirs.keys, `${context.env ?? 'stg'}-ivs-playback-public.pem`), publicKey.export({ type: 'spki', format: 'pem' }));
   }
   const app = new App({ context: { ...CDK_CONTEXT, env: 'stg', account: '123456789012', ...context } });
   const built = options.built ?? true;
@@ -71,6 +71,25 @@ it('provisions a private HLS channel only with its public playback key', () => {
       HLS_PRIVATE_KEY_PARAMETER: '/delivery-stg/ivs/playback-private-key',
     }) },
   });
+});
+
+it('isolates the corporate trial from program HLS and provisions it only in staging', () => {
+  const { main } = synth({}, { hls: true });
+  main.resourceCountIs('AWS::IVS::Channel', 2);
+  main.hasResourceProperties('AWS::IVS::Stage', { Name: 'delivery-stg-corporate-test' });
+  main.hasResourceProperties('AWS::IVS::Channel', { Name: 'delivery-stg-corporate-test', Authorized: true, LatencyMode: 'LOW' });
+  main.hasResourceProperties('AWS::IVS::StreamKey', {
+    ChannelArn: { 'Fn::GetAtt': [Match.stringLikeRegexp('^CorporateTestChannel'), 'Arn'] },
+  });
+  main.hasResourceProperties('AWS::Lambda::Function', {
+    Environment: { Variables: Match.objectLike({
+      CORPORATE_PLAYBACK_URL: { 'Fn::GetAtt': [Match.stringLikeRegexp('^CorporateTestChannel'), 'PlaybackUrl'] },
+      CORPORATE_STAGE_ARN: { 'Fn::GetAtt': [Match.stringLikeRegexp('^Stagecorporatetest'), 'Arn'] },
+    }) },
+  });
+  const prod = synth({ env: 'prod' }, { hls: true }).main;
+  prod.resourceCountIs('AWS::IVS::Stage', 3);
+  prod.resourceCountIs('AWS::IVS::Channel', 1);
 });
 
 describe('stg(既定)', () => {

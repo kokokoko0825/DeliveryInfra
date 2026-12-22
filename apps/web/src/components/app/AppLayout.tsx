@@ -1,5 +1,5 @@
 import { Link, Outlet, useLocation } from 'react-router';
-import { canAccess, type Feature } from '@delivery/shared';
+import { canAccess, VIEWING_MODE_LABELS, type Feature } from '@delivery/shared';
 import {
   Archive, Camera, FileText, LogOut, MessageSquareWarning, Mic, MonitorPlay, MonitorUp, SlidersHorizontal, Users, Video,
   type LucideIcon,
@@ -15,7 +15,7 @@ import { ChatProvider } from '@/features/viewer/ChatProvider';
 import { ROLE_LABELS } from './roles';
 import { DiagnosticExportButton } from './DiagnosticExportButton';
 
-type NavItem = { to: string; label: string; icon: LucideIcon; feature: Feature };
+type NavItem = { to: string; label: string; icon: LucideIcon; feature: Feature; newTab?: boolean };
 
 export const USER_NAV: readonly NavItem[] = [
   { to: '/watch', label: '配信視聴', icon: Video, feature: 'watch' },
@@ -43,10 +43,10 @@ function NavGroup({ label, items }: { label: string; items: readonly NavItem[] }
       <SidebarGroupLabel>{label}</SidebarGroupLabel>
       <SidebarGroupContent>
         <SidebarMenu>
-          {items.map(({ to, label: text, icon: Icon }) => (
+          {items.map(({ to, label: text, icon: Icon, newTab }) => (
             <SidebarMenuItem key={to}>
               <SidebarMenuButton asChild size="lg" isActive={pathname === to || pathname.startsWith(`${to}/`)}>
-                <Link to={to} onClick={() => setOpenMobile(false)}><Icon aria-hidden /><span>{text}</span></Link>
+                <Link to={to} target={newTab ? "_blank" : undefined} rel={newTab ? "noopener" : undefined} onClick={() => setOpenMobile(false)}><Icon aria-hidden /><span>{text}</span></Link>
               </SidebarMenuButton>
             </SidebarMenuItem>
           ))}
@@ -58,7 +58,7 @@ function NavGroup({ label, items }: { label: string; items: readonly NavItem[] }
 
 /** ユーザー画面の共通レイアウト。管理者には管理メニューを追加する。スマホではシートで開く。 */
 export function AppLayout() {
-  const { me, logout } = useAuth();
+  const { me, logout, config } = useAuth();
   if (!me) return null;
   const userItems = USER_NAV.filter((item) => canAccess(me.role, item.feature));
   const adminItems = ADMIN_NAV.filter((item) => canAccess(me.role, item.feature));
@@ -72,6 +72,9 @@ export function AppLayout() {
           <SidebarContent>
             <NavGroup label="メニュー" items={userItems} />
             <NavGroup label="管理" items={adminItems} />
+            {config?.corporateMode && canAccess(me.role, 'switcher') && (
+              <NavGroup label="モード" items={[{ to: '/corporate', label: VIEWING_MODE_LABELS.hls, icon: MonitorPlay, feature: 'switcher', newTab: true }]} />
+            )}
           </SidebarContent>
           <SidebarFooter className="gap-2 p-3">
             <div className="px-1 text-sm">

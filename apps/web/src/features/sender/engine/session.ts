@@ -54,7 +54,7 @@ export function classifyError(error: unknown): SenderErrorKind {
   return 'network';
 }
 
-const KIND_LABEL: Partial<Record<StagePurpose, string>> = { camera: 'カメラ', mic: 'マイク', slide: 'スライド共有' };
+const KIND_LABEL: Partial<Record<StagePurpose, string>> = { camera: 'カメラ', mic: 'マイク', slide: 'スライド共有', corporate: '検証用の送信端末' };
 const LIMIT: Partial<Record<StagePurpose, number>> = STAGE_LIMITS;
 
 export function errorText(error: SenderErrorKind, purpose: StagePurpose, deviceName = 'この端末名'): string {

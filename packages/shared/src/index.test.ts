@@ -86,9 +86,9 @@ describe('shared schemas', () => {
     for (const role of ROLES) for (const feature of FEATURES) expect(canAccess(role, feature)).toBe(allowed[feature]!.includes(role));
   });
   it('has explicit purpose permissions and stage limits', () => {
-    expect(ROLE_PURPOSES).toEqual({ admin: ['viewer', 'camera', 'mic', 'slide', 'switcher'], camera: ['viewer', 'camera'], audio: ['viewer', 'mic'], presenter: ['viewer', 'slide'], viewer: ['viewer'] });
-    expect(STAGE_LIMITS).toEqual({ camera: 6, mic: 5, slide: 1 });
-    const purposes = ['viewer', 'camera', 'mic', 'slide', 'switcher'] as const;
+    expect(ROLE_PURPOSES).toEqual({ admin: ['viewer', 'camera', 'mic', 'slide', 'switcher', 'corporate'], camera: ['viewer', 'camera'], audio: ['viewer', 'mic'], presenter: ['viewer', 'slide'], viewer: ['viewer'] });
+    expect(STAGE_LIMITS).toEqual({ camera: 6, mic: 5, slide: 1, corporate: 1 });
+    const purposes = ['viewer', 'camera', 'mic', 'slide', 'switcher', 'corporate'] as const;
     for (const role of ROLES) for (const purpose of purposes) expect(canRequestPurpose(role, purpose)).toBe(ROLE_PURPOSES[role].includes(purpose));
   });
   it('normalizes full width and case for forbidden words', () => {

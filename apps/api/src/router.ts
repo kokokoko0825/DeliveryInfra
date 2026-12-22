@@ -48,13 +48,13 @@ export interface LambdaResponse { statusCode: number; headers: Record<string, st
 interface ApiDependencies { env: Env; clients: Clients; authenticate?: typeof authenticate; now?: () => number }
 type JsonRecord = Record<string, unknown>;
 type DevicePurpose = keyof typeof STAGE_LIMITS;
-interface Lease extends Entity { deviceId: string; userId: string; purpose: DevicePurpose; deviceName: string; ttl: number; participantId?: string; stageArn?: string; replacedDeviceId?: string }
+interface Lease extends Entity { deviceId: string; userId: string; purpose: DevicePurpose; deviceName: string; ttl: number; participantId?: string; stageArn?: string; replacedDeviceId?: string; corporateCompositionArn?: string }
 
 const LEASE_SECONDS = 45;
 const COOKIE_SECONDS = 60 * 60;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** deviceId は `<purpose>.<slot>.<uuid>`。スロットを埋め込んで Scan せずに引けるようにする（R1-10）。 */
-const DEVICE_ID_PATTERN = /^(camera|mic|slide)\.([1-9]\d*)\.([0-9a-f-]{36})$/u;
+const DEVICE_ID_PATTERN = /^(camera|mic|slide|corporate)\.([1-9]\d*)\.([0-9a-f-]{36})$/u;
 const SAFE_PREFIX_PATTERN = /^[A-Za-z0-9/_-]+$/u;
 /** 確定後の Chat 通知の再試行回数と初回の待ち時間（R4-01）、全体の締め切り（R5-01: API Gateway の 29 秒より十分短くする）。 */
 const NOTIFY_RETRIES = 3;
@@ -157,7 +157,13 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
   }
 
   /** 失効した枠や置き換える枠の参加者を IVS から切断する。既に居ない場合は成功扱い（R1-07）。 */
+  async function stopCorporateComposition(arn: string) {
+    try { await getClients().ivs.send(new StopCompositionCommand({ arn })); }
+    catch (error) { if (!isResourceNotFound(error) && errorName(error) !== 'ConflictException') throw error; }
+  }
+
   async function disconnectLease(lease: Partial<Lease> | undefined, reason: string) {
+    if (lease?.corporateCompositionArn) await stopCorporateComposition(lease.corporateCompositionArn);
     if (!lease?.participantId || !lease.stageArn) return;
     try {
       await getClients().ivs.send(new DisconnectParticipantCommand({ stageArn: lease.stageArn, participantId: lease.participantId, reason }));
@@ -188,7 +194,7 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
     const leases = await getDb().query<Lease>(KEYS.devicePk, { skPrefix: `${purpose}#`, consistentRead: true });
     // 同名の稼働中端末: 他人なら拒否。本人でも takeover を明示したときだけ置き換える（R1-18 / R3-02）。
     // 暗黙に置き換えると、同じ端末名の2端末がハートビートのたびに互いを切断し合うため。
-    const sameName = purpose === 'slide' ? undefined : leases.find((lease) => lease.ttl > nowS && lease.deviceName === deviceName);
+    const sameName = purpose === 'slide' || purpose === 'corporate' ? undefined : leases.find((lease) => lease.ttl > nowS && lease.deviceName === deviceName);
     if (sameName && sameName.userId !== principal.userId) throw conflict('DEVICE_NAME_IN_USE', 'この端末名は使用中です');
     if (sameName && !takeover) throw conflict('DEVICE_NAME_IN_USE_SELF', 'この端末名はあなたの別の端末で使用中です');
     const slots = sameName ? [sameName.SK] : Array.from({ length: STAGE_LIMITS[purpose] }, (_, index) => KEYS.deviceSk(purpose, index + 1));
@@ -229,16 +235,20 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
     if (!canRequestPurpose(principal.role, purpose)) throw forbidden();
     const env = getEnvValue();
     // switcher は端末枠を使わない（R1-02）。1回の応答の3トークンを Web が使い回す。
+    if (purpose === 'corporate' && !env.CORPORATE_STAGE_ARN) throw notFound();
     const stagesByPurpose: Record<StagePurpose, [string, string, ParticipantTokenCapability][]> = {
       viewer: [['broadcast', env.STAGE_BROADCAST_ARN, 'SUBSCRIBE']],
       camera: [['production', env.STAGE_PRODUCTION_ARN, 'PUBLISH']],
       mic: [['production', env.STAGE_PRODUCTION_ARN, 'PUBLISH']],
       slide: [['slide', env.STAGE_SLIDE_ARN, 'PUBLISH']],
+      corporate: [['corporate', env.CORPORATE_STAGE_ARN ?? '', 'PUBLISH']],
       switcher: [['production', env.STAGE_PRODUCTION_ARN, 'SUBSCRIBE'], ['slide', env.STAGE_SLIDE_ARN, 'SUBSCRIBE'], ['broadcast', env.STAGE_BROADCAST_ARN, 'PUBLISH']],
     };
-    const resolvedDeviceName = purpose === 'slide' ? 'SLIDE' : deviceName ?? purpose.toUpperCase();
+    const resolvedDeviceName = purpose === 'corporate' ? 'CORPORATE' : purpose === 'slide' ? 'SLIDE' : deviceName ?? purpose.toUpperCase();
     const attributes = purpose === 'viewer' ? undefined : { kind: purpose, deviceName: resolvedDeviceName };
-    const device = purpose === 'camera' || purpose === 'mic' || purpose === 'slide' ? await acquireDevice(principal, purpose, resolvedDeviceName, takeover ?? false, requestId) : undefined;
+    const device = purpose === 'camera' || purpose === 'mic' || purpose === 'slide' || purpose === 'corporate'
+      ? await acquireDevice(principal, purpose, resolvedDeviceName, purpose !== 'corporate' && (takeover ?? false), requestId)
+      : undefined;
     try {
       const tokens = await Promise.all(stagesByPurpose[purpose].map(async ([stageName, stageArn, capability]) => {
         const result = await getClients().ivs.send(new CreateParticipantTokenCommand({
@@ -336,6 +346,36 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
       if (containsNgWord(displayName, await ngWords())) throw new HttpError(400, 'NG_WORD', '使用できない単語が含まれています');
       await db.update(KEYS.user(principal.userId), 'PROFILE', 'SET displayName = :name, updatedAt = :updatedAt', { ':name': displayName, ':updatedAt': iso(now()) });
       return success({ displayName });
+    }
+    if (path === '/corporate/playback' && method === 'POST') {
+      adminFeature(principal, 'switcher');
+      const {
+        CORPORATE_STAGE_ARN: stageArn, CORPORATE_CHANNEL_ARN: channelArn,
+        CORPORATE_PLAYBACK_URL: playbackUrl, HLS_PRIVATE_KEY_PARAMETER: keyParameter,
+      } = env;
+      if (!stageArn || !channelArn || !playbackUrl || !keyParameter) throw notFound();
+      const lease = await db.get<Lease>(KEYS.devicePk, KEYS.deviceSk('corporate', 1), true);
+      if (!lease?.participantId || lease.stageArn !== stageArn || lease.ttl <= nowSeconds()) {
+        throw conflict('CORPORATE_SOURCE_UNAVAILABLE', '送信端末でカメラとマイクの送信を開始してください');
+      }
+      if (!lease.corporateCompositionArn) {
+        const result = await clients.ivs.send(new StartCompositionCommand({
+          stageArn,
+          idempotencyToken: lease.deviceId.replaceAll('.', '-'),
+          destinations: [{ name: 'corporate-test', channel: { channelArn, encoderConfigurationArn: env.ENCODER_CONFIGURATION_ARN } }],
+        }));
+        const arn = result.composition?.arn;
+        if (!arn) throw new HttpError(502, 'CORPORATE_HLS_START_FAILED', '素材HLSを開始できませんでした');
+        try {
+          await db.update(lease.PK, lease.SK, 'SET corporateCompositionArn = :arn',
+            { ':arn': arn, ':id': lease.deviceId, ':now': nowSeconds() }, 'deviceId = :id AND #ttl > :now', { '#ttl': 'ttl' });
+        } catch (error) {
+          if (!isConditionalFailure(error)) throw error;
+          await stopCorporateComposition(arn);
+          throw conflict('CORPORATE_SOURCE_UNAVAILABLE', '送信が終了しました。送信端末を確認してください');
+        }
+      }
+      return success({ url: await createLiveHlsUrl(clients.ssm, keyParameter, channelArn, playbackUrl, now()) });
     }
     if (path === '/broadcast/hls' && method === 'GET') {
       adminFeature(principal, 'watch');
@@ -558,7 +598,7 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
         adminFeature(principal, 'switcher');
         const devices = await db.query<Lease>(KEYS.devicePk, { consistentRead: true });
         const nowS = nowSeconds();
-        return success(devices.filter((d) => Number(d.ttl) > nowS).map((d) => ({ deviceId: d.deviceId, deviceName: d.deviceName, kind: d.purpose, userId: d.userId, connected: true })));
+        return success(devices.filter((d) => d.purpose !== 'corporate' && Number(d.ttl) > nowS).map((d) => ({ deviceId: d.deviceId, deviceName: d.deviceName, kind: d.purpose, userId: d.userId, connected: true })));
       }
       if (parts.length === 2 && parts[1] === 'names' && method === 'GET') {
         // 端末名の初期値を空いている名前にするため、他人が使用中の名前だけを返す（R3-01）

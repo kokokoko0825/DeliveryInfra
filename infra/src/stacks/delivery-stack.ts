@@ -328,6 +328,16 @@ export class DeliveryStack extends Stack {
       apiFn.node.addDependency(hlsStreamKey);
     }
 
+    // 検証の素材・出力を、番組の視聴・録画で使うリソースから分離する。
+    const corporateStage = hlsChannel && config.envName === 'stg' ? stage('corporate-test') : undefined;
+    const corporateChannel = corporateStage ? new ivs.CfnChannel(this, 'CorporateTestChannel', {
+      name: `${config.prefix}-corporate-test`, authorized: true, latencyMode: 'LOW', type: 'STANDARD',
+    }) : undefined;
+    if (corporateChannel) {
+      const streamKey = new ivs.CfnStreamKey(this, 'CorporateTestStreamKey', { channelArn: corporateChannel.attrArn });
+      apiFn.node.addDependency(streamKey);
+    }
+
     // ---------- Lambda 環境変数と権限 ----------
     const refs: ResourceRefs = {
       userPoolId: userPool.userPoolId,
@@ -342,6 +352,9 @@ export class DeliveryStack extends Stack {
       recordingBucket: recordingBucket.bucketName,
       storageConfigurationName,
       encoderConfigurationArn: encoder.attrArn,
+      corporate: corporateStage && corporateChannel ? {
+        stageArn: corporateStage.attrArn, channelArn: corporateChannel.attrArn, playbackUrl: corporateChannel.attrPlaybackUrl,
+      } : undefined,
       hls: hlsChannel ? {
         channelArn: hlsChannel.attrArn, playbackUrl: hlsChannel.attrPlaybackUrl, privateKeyParameter: hlsPrivateKeyParameter,
       } : undefined,
@@ -404,6 +417,14 @@ export class DeliveryStack extends Stack {
         resources: [broadcastStage.attrArn, encoder.attrArn, anyStorageConfigurationArn, compositionArn, ...(hlsChannel ? [hlsChannel.attrArn] : [])],
       }),
     );
+    if (corporateStage && corporateChannel) {
+      apiFn.addToRolePolicy(new iam.PolicyStatement({
+        actions: ['ivs:CreateParticipantToken', 'ivs:DisconnectParticipant'], resources: [corporateStage.attrArn],
+      }));
+      apiFn.addToRolePolicy(new iam.PolicyStatement({
+        actions: ['ivs:StartComposition'], resources: [corporateStage.attrArn, corporateChannel.attrArn, encoder.attrArn, compositionArn],
+      }));
+    }
     // 名前 → ARN の解決(apps/api/src/resources.ts)。List 系はリソースを絞れない。
     apiFn.addToRolePolicy(
       new iam.PolicyStatement({ actions: ['ivs:ListStorageConfigurations', 'ivschat:ListRooms'], resources: ['*'] }),
@@ -613,6 +634,7 @@ export class DeliveryStack extends Stack {
 
     // ---------- SPA デプロイ ----------
     const runtimeConfig = buildRuntimeConfig({
+      corporateMode: Boolean(corporateChannel),
       region: this.region,
       userPoolId: userPool.userPoolId,
       userPoolClientId: webClient.ref,

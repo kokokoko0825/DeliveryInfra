@@ -3,11 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeAuth, makeMe, mockApi, renderPage } from '@/test/render';
 
 const stage = vi.hoisted(() => ({ useViewerStage: vi.fn() }));
+const hls = vi.hoisted(() => ({ load: vi.fn() }));
 vi.mock('@/lib/viewer-stage', () => stage);
 vi.mock('amazon-ivs-player', () => ({
   isPlayerSupported: true,
   create: () => ({
-    load: vi.fn(), delete: vi.fn(), attachHTMLVideoElement: vi.fn(), addEventListener: vi.fn(),
+    load: hls.load, delete: vi.fn(), attachHTMLVideoElement: vi.fn(), addEventListener: vi.fn(),
     setMuted: vi.fn(), setAutoplay: vi.fn(),
   }),
   PlayerState: { PLAYING: 'playing' },
@@ -23,6 +24,7 @@ const viewerDiagnostics = {
 };
 
 beforeEach(() => {
+  hls.load.mockClear();
   stage.useViewerStage.mockReturnValue({ ...viewerDiagnostics, stream: null, state: 'idle', error: null });
   HTMLMediaElement.prototype.play = vi.fn(async () => undefined);
 });
@@ -57,13 +59,14 @@ describe('WatchPage (U-01)', () => {
   it('switches to signed HTTPS playback without subscribing to WebRTC in parallel', async () => {
     mockApi({
       'GET /api/broadcast': { ...broadcast('live'), hlsAvailable: true },
-      'GET /api/broadcast/hls': { url: 'https://abc.ap-northeast-1.playback.live-video.net/test.m3u8?token=test' },
+      'GET /api/broadcast/hls?broadcastId=b1': { url: 'https://abc.ap-northeast-1.playback.live-video.net/test.m3u8?token=test' },
     });
     const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
     const { unmount } = renderPage(<WatchPage />);
     try {
       fireEvent.click(await screen.findByRole('button', { name: '社内モード' }));
       expect(await screen.findByLabelText('配信映像（社内モード）')).toBeInTheDocument();
+      await waitFor(() => expect(hls.load).toHaveBeenCalledWith('https://abc.ap-northeast-1.playback.live-video.net/test.m3u8?token=test'));
       expect(stage.useViewerStage).toHaveBeenLastCalledWith(false);
       fireEvent.click(screen.getByRole('button', { name: 'デフォルトモード' }));
       expect(stage.useViewerStage).toHaveBeenLastCalledWith(true);

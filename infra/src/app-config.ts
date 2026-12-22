@@ -28,6 +28,7 @@ export interface ResourceRefs {
   /** api 用。StorageConfiguration の ARN を参照すると循環するため名前を渡す(ListStorageConfigurations で解決する)。 */
   storageConfigurationName: string;
   encoderConfigurationArn: string;
+  corporate?: { stageArn: string; channelArn: string; playbackUrl: string };
   hls?: { channelArn: string; playbackUrl: string; privateKeyParameter: string };
   cloudFrontKeyPairId: string;
   cloudFrontPrivateKeyParameter: string;
@@ -57,6 +58,11 @@ export function buildLambdaEnvironment(handler: HandlerName, refs: ResourceRefs)
         RECORDING_BUCKET: refs.recordingBucket,
         RECORDING_STORAGE_CONFIGURATION_NAME: refs.storageConfigurationName,
         ENCODER_CONFIGURATION_ARN: refs.encoderConfigurationArn,
+        ...(refs.corporate ? {
+          CORPORATE_STAGE_ARN: refs.corporate.stageArn,
+          CORPORATE_CHANNEL_ARN: refs.corporate.channelArn,
+          CORPORATE_PLAYBACK_URL: refs.corporate.playbackUrl,
+        } : {}),
         ...(refs.hls ? {
           HLS_CHANNEL_ARN: refs.hls.channelArn,
           HLS_PLAYBACK_URL: refs.hls.playbackUrl,
@@ -86,6 +92,7 @@ export interface RuntimeConfigInput {
   userPoolId: string;
   userPoolClientId: string;
   cloudFrontDomain: string;
+  corporateMode?: boolean;
   /** Okta 連携時のみ。Hosted UI のホスト名と IdP 名。 */
   oauth?: { domain: string; providerName: string };
 }
@@ -97,6 +104,7 @@ export function buildRuntimeConfig(input: RuntimeConfigInput): Record<string, un
     userPoolId: input.userPoolId,
     userPoolClientId: input.userPoolClientId,
   };
+  if (input.corporateMode) config.corporateMode = true;
   if (input.oauth) {
     const redirect = oauthRedirectUrl(input.cloudFrontDomain);
     config.oauth = {

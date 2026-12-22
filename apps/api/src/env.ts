@@ -15,6 +15,9 @@ export const ApiEnvSchema = CommonEnvSchema.extend({
   // Chat Room と StorageConfiguration は ARN を参照すると CloudFormation が循環するため名前で受け取る(resources.ts で解決)。
   CHAT_ROOM_NAME: z.string().min(1), CONTENT_BUCKET: z.string().min(1), RECORDING_BUCKET: z.string().min(1),
   RECORDING_STORAGE_CONFIGURATION_NAME: z.string().min(1), ENCODER_CONFIGURATION_ARN: z.string().min(1),
+  CORPORATE_STAGE_ARN: z.string().min(1).optional(),
+  CORPORATE_CHANNEL_ARN: z.string().min(1).optional(),
+  CORPORATE_PLAYBACK_URL: z.string().url().optional(),
   HLS_CHANNEL_ARN: z.string().min(1).optional(),
   HLS_PLAYBACK_URL: z.string().url().optional(),
   HLS_PRIVATE_KEY_PARAMETER: z.string().min(1).optional(),

@@ -112,7 +112,9 @@ describe('Infra(CDK synth) ↔ API(ビルド出力・環境変数)', () => {
     const variables = ((resources[functionFor(dist)!]!.Properties.Environment as { Variables?: Record<string, unknown> } | undefined)?.Variables) ?? {};
     // 値は CloudFormation の参照(Ref/GetAtt)なのでダミー文字列に置き換える。AWS_REGION は Lambda ランタイムが設定する。
     const examples: Record<string, unknown> = {
-      NODE_ENV: variables.NODE_ENV, HLS_PLAYBACK_URL: 'https://example.ap-northeast-1.playback.live-video.net/test.m3u8',
+      NODE_ENV: variables.NODE_ENV,
+      HLS_PLAYBACK_URL: 'https://example.ap-northeast-1.playback.live-video.net/test.m3u8',
+      CORPORATE_PLAYBACK_URL: 'https://example.ap-northeast-1.playback.live-video.net/corporate.m3u8',
     };
     const dummy = Object.fromEntries(Object.keys(variables).map((key) => [key, examples[key] ?? `dummy-${key}`]));
     expect(() => schema!.parse({ ...dummy, AWS_REGION: 'ap-northeast-1' })).not.toThrow();

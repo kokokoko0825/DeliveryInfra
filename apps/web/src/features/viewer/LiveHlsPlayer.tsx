@@ -1,12 +1,12 @@
 /// <reference types="vite/client" />
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { create, isPlayerSupported, PlayerEventType, PlayerState, type MediaPlayer } from 'amazon-ivs-player';
 import workerUrl from 'amazon-ivs-player/dist/assets/amazon-ivs-wasmworker.min.js?url';
 import wasmUrl from 'amazon-ivs-player/dist/assets/amazon-ivs-wasmworker.min.wasm?url';
 import { LiveHlsResponseSchema, VIEWING_MODE_LABELS } from '@delivery/shared';
 import { Button } from '@/components/ui/button';
-import { apiFetch } from '@/lib/api';
+import { ApiError, apiFetch } from '@/lib/api';
 import { recordClientEvent } from '@/lib/diagnostics';
 
 const STARTUP_LIMIT_MS = 30_000;
@@ -15,9 +15,26 @@ type Playback = 'loading' | 'playing' | 'blocked' | 'failed' | 'unsupported';
 
 export default function LiveHlsPlayer({ broadcastId }: { broadcastId: string }) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const loadUrl = useCallback(async (signal: AbortSignal) => {
+    const { url } = await apiFetch(`/broadcast/hls?broadcastId=${encodeURIComponent(broadcastId)}`, {
+      schema: LiveHlsResponseSchema, signal,
+    });
+    return url;
+  }, [broadcastId]);
+  return <IvsLivePlayer videoRef={videoRef} loadUrl={loadUrl} />;
+}
+
+export function IvsLivePlayer({ videoRef, loadUrl, corporateTest = false }: {
+  videoRef: RefObject<HTMLVideoElement | null>;
+  loadUrl: (signal: AbortSignal) => Promise<string>;
+  corporateTest?: boolean;
+}) {
+  const label = corporateTest ? '検証用HLS' : VIEWING_MODE_LABELS.hls;
+  const diagnostic = corporateTest ? 'corporate.hls' : 'viewer.hls';
   const playerRef = useRef<MediaPlayer | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<Playback>('loading');
+  const [sourceMissing, setSourceMissing] = useState(false);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -30,6 +47,7 @@ export default function LiveHlsPlayer({ broadcastId }: { broadcastId: string }) 
     let finished = false;
     let playbackUrl: string;
     setState('loading');
+    setSourceMissing(false);
 
     const fail = (phase: 'access' | 'media', code?: number) => {
       if (finished) return;
@@ -37,7 +55,7 @@ export default function LiveHlsPlayer({ broadcastId }: { broadcastId: string }) 
       controller.abort();
       clearTimeout(startupTimer);
       clearTimeout(retry);
-      recordClientEvent('viewer.hls', `${VIEWING_MODE_LABELS.hls}の再生に失敗`, { phase, code });
+      recordClientEvent(diagnostic, `${label}の再生に失敗`, { phase, code });
       setState('failed');
     };
     const load = () => {
@@ -49,7 +67,7 @@ export default function LiveHlsPlayer({ broadcastId }: { broadcastId: string }) 
       if (finished) return;
       clearTimeout(startupTimer);
       clearTimeout(retry);
-      if (!started) recordClientEvent('viewer.hls', `${VIEWING_MODE_LABELS.hls}の再生を開始`);
+      if (!started) recordClientEvent(diagnostic, `${label}の再生を開始`);
       started = true;
       setState('playing');
     };
@@ -68,12 +86,10 @@ export default function LiveHlsPlayer({ broadcastId }: { broadcastId: string }) 
     video.addEventListener('playing', onPlaying);
     const prepare = async () => {
       try {
-        const { url } = await apiFetch(`/broadcast/hls?broadcastId=${encodeURIComponent(broadcastId)}`, {
-          schema: LiveHlsResponseSchema, signal: controller.signal,
-        });
+        playbackUrl = await loadUrl(controller.signal);
         if (finished) return;
-        playbackUrl = url;
-      } catch {
+      } catch (error) {
+        if (!finished && corporateTest && error instanceof ApiError && error.code === 'CORPORATE_SOURCE_UNAVAILABLE') setSourceMissing(true);
         fail('access');
         return;
       }
@@ -118,19 +134,19 @@ export default function LiveHlsPlayer({ broadcastId }: { broadcastId: string }) 
       video.removeAttribute('src');
       video.load();
     };
-  }, [broadcastId, attempt]);
+  }, [attempt, corporateTest, diagnostic, label, loadUrl, videoRef]);
 
   return (
     <div className="space-y-2">
-      <video ref={videoRef} className="aspect-video w-full rounded-xl border bg-muted" aria-label={`配信映像（${VIEWING_MODE_LABELS.hls}）`}
-        controls controlsList="nodownload" muted autoPlay playsInline crossOrigin="anonymous" />
-      {state === 'loading' && <p role="status" className="text-sm">{VIEWING_MODE_LABELS.hls}で映像と音声を読み込んでいます…</p>}
+      <video ref={videoRef} className="aspect-video w-full rounded-xl border bg-muted" aria-label={corporateTest ? '受信したカメラ映像' : `配信映像（${label}）`}
+        controls={!corporateTest} controlsList="nodownload" muted autoPlay playsInline crossOrigin="anonymous" />
+      {state === 'loading' && <p role="status" className="text-sm">{label}で映像と音声を読み込んでいます…</p>}
       {state === 'blocked' && <Button variant="outline" onClick={() => playerRef.current?.play()}>再生する</Button>}
-      {state === 'unsupported' && <p role="alert" className="text-sm">このブラウザは{VIEWING_MODE_LABELS.hls}の再生に対応していません。</p>}
+      {state === 'unsupported' && <p role="alert" className="text-sm">このブラウザは{label}の再生に対応していません。</p>}
       {state === 'failed' && (
         <div className="flex flex-wrap items-center gap-2">
-          <p role="alert" className="text-sm">{VIEWING_MODE_LABELS.hls}の再生を開始または継続できませんでした。</p>
-          <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>{VIEWING_MODE_LABELS.hls}で再試行</Button>
+          <p role="alert" className="text-sm">{sourceMissing ? '送信端末でカメラ・マイクの送信を開始してください。' : `${label}の再生を開始または継続できませんでした。`}</p>
+          <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>{label}で再試行</Button>
         </div>
       )}
     </div>

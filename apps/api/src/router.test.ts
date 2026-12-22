@@ -287,6 +287,102 @@ describe('API router', () => {
   });
 });
 
+describe('isolated corporate HLS trial', () => {
+  const corporateEnv = {
+    ...env,
+    CORPORATE_STAGE_ARN: 'corporate-stage',
+    CORPORATE_CHANNEL_ARN: 'arn:aws:ivs:ap-northeast-1:123456789012:channel/corporate',
+    CORPORATE_PLAYBACK_URL: 'https://abc.ap-northeast-1.playback.live-video.net/corporate.m3u8',
+    HLS_PRIVATE_KEY_PARAMETER: '/test/corporate-hls',
+  };
+  const corporate = (role: RoleName, path: string, body?: unknown) =>
+    createApiHandler({ env: corporateEnv, clients, authenticate: vi.fn().mockResolvedValue({ userId: 'user-1', role }), now: () => NOW_MS })(makeEvent('POST', path, body));
+  const source = () => lease('corporate#1', { stageArn: 'corporate-stage', participantId: 'participant' });
+
+  it('requires administration and only issues a publisher token for the dedicated stage', async () => {
+    expect((await corporate('camera', '/tokens/stage', { purpose: 'corporate' })).statusCode).toBe(403);
+    expect((await request('admin', 'POST', '/tokens/stage', { purpose: 'corporate' })).statusCode).toBe(404);
+    const result = await corporate('admin', '/tokens/stage', { purpose: 'corporate', deviceName: 'CAM1', takeover: true });
+    expect(result.statusCode).toBe(200);
+    expect(data(result)).toMatchObject({ deviceId: expect.stringMatching(/^corporate\.1\./u), tokens: [{ stage: 'corporate', capabilities: ['PUBLISH'] }] });
+    expect(ivs.commandCalls(CreateParticipantTokenCommand)).toHaveLength(1);
+    expect(ivs.commandCalls(CreateParticipantTokenCommand)[0]?.args[0].input).toMatchObject({
+      stageArn: 'corporate-stage', capabilities: ['PUBLISH'], attributes: { kind: 'corporate', deviceName: 'CORPORATE' },
+    });
+    expect(ivs.commandCalls(StartCompositionCommand)).toHaveLength(0);
+  });
+
+  it('keeps normal microphone and switcher traffic on their existing stages when the trial is enabled', async () => {
+    const mic = await corporate('audio', '/tokens/stage', { purpose: 'mic', deviceName: 'MIC1' });
+    const switcher = await corporate('admin', '/tokens/stage', { purpose: 'switcher' });
+    expect(mic.statusCode).toBe(200);
+    expect(data(mic)).toMatchObject({
+      deviceId: expect.stringMatching(/^mic\.1\./u), tokens: [{ stage: 'production' }],
+    });
+    expect(switcher.statusCode).toBe(200);
+    expect(ivs.commandCalls(CreateParticipantTokenCommand).map(({ args: [command] }) => ({
+      stageArn: command.input.stageArn, capabilities: command.input.capabilities,
+    }))).toEqual([
+      { stageArn: env.STAGE_PRODUCTION_ARN, capabilities: ['PUBLISH'] },
+      { stageArn: env.STAGE_PRODUCTION_ARN, capabilities: ['SUBSCRIBE'] },
+      { stageArn: env.STAGE_SLIDE_ARN, capabilities: ['SUBSCRIBE'] },
+      { stageArn: env.STAGE_BROADCAST_ARN, capabilities: ['PUBLISH'] },
+    ]);
+    const microphone = lease('mic#1', { stageArn: env.STAGE_PRODUCTION_ARN, participantId: 'default-microphone' });
+    ddb.on(GetCommand, { Key: { PK: 'DEVICE', SK: 'mic#1' } }).resolves({ Item: microphone });
+    expect((await corporate('admin', '/corporate/playback')).statusCode).toBe(409);
+    expect(ddb.commandCalls(GetCommand)[0]?.args[0].input.Key).toEqual({ PK: 'DEVICE', SK: 'corporate#1' });
+    expect(ivs.commandCalls(StartCompositionCommand)).toHaveLength(0);
+  });
+
+  it('only starts and signs the isolated channel for an active corporate sender', async () => {
+    expect((await corporate('viewer', '/corporate/playback')).statusCode).toBe(403);
+    expect((await corporate('admin', '/corporate/playback')).statusCode).toBe(409);
+    expect(ivs.commandCalls(StartCompositionCommand)).toHaveLength(0);
+    const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
+    ssm.on(GetParameterCommand).resolves({ Parameter: { Type: 'SecureString', Value: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() } });
+    ddb.on(GetCommand).resolves({ Item: source() });
+    const result = await corporate('admin', '/corporate/playback');
+    expect(result.statusCode).toBe(200);
+    expect(result.headers['cache-control']).toBe('no-store');
+    const token = new URL(String(data(result).url)).searchParams.get('token')!;
+    expect(JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString())).toEqual({
+      'aws:channel-arn': corporateEnv.CORPORATE_CHANNEL_ARN, exp: NOW_S + 120,
+    });
+    expect(ivs.commandCalls(StartCompositionCommand)[0]?.args[0].input).toMatchObject({
+      stageArn: 'corporate-stage', idempotencyToken: `corporate-1-${UUID}`,
+      destinations: [{ channel: { channelArn: corporateEnv.CORPORATE_CHANNEL_ARN } }],
+    });
+    expect(ddb.commandCalls(UpdateCommand)[0]?.args[0].input.Key).toEqual({ PK: 'DEVICE', SK: 'corporate#1' });
+    expect(chat.commandCalls(SendEventCommand)).toHaveLength(0);
+    ddb.on(GetCommand).resolves({ Item: { ...source(), corporateCompositionArn: 'composition-arn' } });
+    expect((await corporate('admin', '/corporate/playback')).statusCode).toBe(200);
+    expect(ivs.commandCalls(StartCompositionCommand)).toHaveLength(1);
+  });
+
+  it('cleans up a composition when the source leaves during startup', async () => {
+    ddb.on(GetCommand).resolves({ Item: source() });
+    ddb.on(UpdateCommand).rejects(conditionalError());
+    expect((await corporate('admin', '/corporate/playback')).statusCode).toBe(409);
+    expect(ivs.commandCalls(StopCompositionCommand, { arn: 'composition-arn' })).toHaveLength(1);
+  });
+
+  it('keeps the trial out of production device listings and stops it when released', async () => {
+    ddb.on(QueryCommand).resolves({ Items: [source()] });
+    expect(data(await request('admin', 'GET', '/devices'))).toEqual([]);
+    ddb.on(GetCommand, { Key: { PK: 'DEVICE', SK: 'corporate#1' } }).resolves({ Item: { ...source(), corporateCompositionArn: 'corporate-composition' } });
+    const broadcast = { id: 'default-broadcast', title: '番組', status: 'live', compositionArn: 'recording', hlsCompositionArn: 'program-hls' };
+    ddb.on(GetCommand, { Key: { PK: 'BROADCAST', SK: 'CURRENT' } }).resolves({ Item: broadcast });
+    expect((await request('admin', 'DELETE', `/devices/corporate.1.${UUID}`)).statusCode).toBe(200);
+    expect(ivs.commandCalls(StopCompositionCommand).map(({ args: [command] }) => command.input.arn)).toEqual(['corporate-composition']);
+    expect(ivs.commandCalls(DisconnectParticipantCommand).map(({ args: [command] }) => command.input.stageArn)).toEqual(['corporate-stage']);
+    expect(ddb.commandCalls(DeleteCommand).map(({ args: [command] }) => command.input.Key)).toEqual([{ PK: 'DEVICE', SK: 'corporate#1' }]);
+    expect(ddb.commandCalls(UpdateCommand)).toHaveLength(0);
+    expect(chat.commandCalls(SendEventCommand)).toHaveLength(0);
+    expect(data(await request('admin', 'GET', '/broadcast'))).toMatchObject({ id: broadcast.id, status: 'live' });
+  });
+});
+
 describe('stage tokens and device slots', () => {
   it('lets the switcher fetch tokens repeatedly without device slots (R1-02)', async () => {
     for (let index = 0; index < 3; index += 1) {
