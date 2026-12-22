@@ -244,6 +244,20 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
     return { stage, token: token.token, participantId: token.participantId, capabilities: token.capabilities ?? [capability], expiresAt: token.expirationTime.toISOString() };
   }
 
+  async function assertProgramStageIsFree(stageArn: string) {
+    const { stage } = await getClients().ivs.send(new GetStageCommand({ arn: stageArn }));
+    const sessionId = stage?.activeSessionId;
+    if (!sessionId) return;
+    let nextToken: string | undefined;
+    do {
+      const result = await getClients().ivs.send(new ListParticipantsCommand({ stageArn, sessionId, nextToken }));
+      if (result.participants?.some((participant) => participant.state === 'CONNECTED' && participant.published)) {
+        throw conflict('PROGRAM_STAGE_IN_USE', '別のスイッチャーが番組ステージに送信中です。以前の送信画面を閉じてから再試行してください');
+      }
+      nextToken = result.nextToken;
+    } while (nextToken);
+  }
+
   async function issueStageToken(principal: Principal, purpose: StagePurpose, deviceName: string | undefined, takeover: boolean | undefined, requestId: string) {
     if (!canRequestPurpose(principal.role, purpose)) throw forbidden();
     const env = getEnvValue();
@@ -412,6 +426,8 @@ export function createApiHandler(dependencies?: Partial<ApiDependencies>) {
       }
       const device = await acquireDevice(principal, 'program', 'PROGRAM', false, requestId, source);
       try {
+        // デプロイ前に発行された送信トークン等で、管理用の送信枠を介さず参加した接続も検出する。
+        await assertProgramStageIsFree(env.STAGE_BROADCAST_ARN);
         const token = await createStageToken(principal, 'broadcast', env.STAGE_BROADCAST_ARN, 'PUBLISH', 1, { kind: 'switcher', deviceName: 'SWITCHER' });
         await db.update(KEYS.devicePk, device.sk, 'SET participantId = :participantId, stageArn = :stageArn',
           { ':participantId': token.participantId, ':stageArn': env.STAGE_BROADCAST_ARN, ':id': device.deviceId }, 'deviceId = :id');

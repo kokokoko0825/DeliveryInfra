@@ -381,6 +381,23 @@ describe('isolated corporate HLS trial', () => {
     expect(ivs.commandCalls(CreateParticipantTokenCommand)).toHaveLength(1);
   });
 
+  it('refuses to add a publisher when an older unreserved program publisher is still connected', async () => {
+    ivs.on(ListParticipantsCommand).resolvesOnce({
+      participants: [{ participantId: 'viewer', state: 'CONNECTED', published: false }], nextToken: 'page-2',
+    }).resolves({
+      participants: [{ participantId: 'old-publisher', state: 'CONNECTED', published: true }],
+    });
+    const busy = await corporate('admin', '/broadcast/publisher', { source: 'hls' });
+    expect(busy.statusCode).toBe(409);
+    expect(data(busy).error?.code).toBe('PROGRAM_STAGE_IN_USE');
+    expect(ivs.commandCalls(ListParticipantsCommand)[1]?.args[0].input).toMatchObject({
+      stageArn: env.STAGE_BROADCAST_ARN, sessionId: 'session-1', nextToken: 'page-2',
+    });
+    expect(ivs.commandCalls(CreateParticipantTokenCommand)).toHaveLength(0);
+    expect(ivs.commandCalls(DisconnectParticipantCommand)).toHaveLength(0);
+    expect(ddb.commandCalls(DeleteCommand)[0]?.args[0].input.Key).toEqual({ PK: 'DEVICE', SK: 'program#1' });
+  });
+
   it('blocks the other mode from resuming or stopping an active program', async () => {
     ddb.on(GetCommand).resolves({ Item: { id: 'program-1', status: 'live', compositionArn: 'recording', hlsCompositionArn: 'hls', source: 'webrtc' } });
     expect((await corporate('admin', '/broadcast/publisher', { source: 'hls' })).statusCode).toBe(409);
