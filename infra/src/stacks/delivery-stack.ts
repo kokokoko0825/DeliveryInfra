@@ -323,6 +323,9 @@ export class DeliveryStack extends Stack {
         name: `${config.prefix}-live-hls`, publicKeyMaterial: props.hlsPublicKeyPem,
       });
       hlsChannel.addDependency(hlsPublicKey);
+      // Server-side composition resolves the channel's ingest key within IVS.
+      const hlsStreamKey = new ivs.CfnStreamKey(this, 'LiveHlsStreamKey', { channelArn: hlsChannel.attrArn });
+      apiFn.node.addDependency(hlsStreamKey);
     }
 
     // ---------- Lambda 環境変数と権限 ----------

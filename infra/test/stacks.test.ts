@@ -62,6 +62,9 @@ it('provisions a private HLS channel only with its public playback key', () => {
   const { main } = synth({}, { hls: true });
   main.hasResourceProperties('AWS::IVS::Channel', { Authorized: true, LatencyMode: 'LOW' });
   main.resourceCountIs('AWS::IVS::PlaybackKeyPair', 1);
+  main.hasResourceProperties('AWS::IVS::StreamKey', {
+    ChannelArn: { 'Fn::GetAtt': [Match.stringLikeRegexp('^LiveHlsChannel'), 'Arn'] },
+  });
   main.hasResourceProperties('AWS::Lambda::Function', {
     Environment: { Variables: Match.objectLike({
       HLS_PLAYBACK_URL: { 'Fn::GetAtt': [Match.stringLikeRegexp('^LiveHlsChannel'), 'PlaybackUrl'] },
