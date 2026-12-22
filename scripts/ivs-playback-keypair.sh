@@ -17,8 +17,20 @@ fi
 umask 077
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:secp384r1 -out "$work/private.pem"
-openssl pkey -in "$work/private.pem" -pubout -out "$work/public.pem"
+node --input-type=module - "$work" <<'JS'
+import { generateKeyPairSync } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const { privateKey, publicKey } = generateKeyPairSync('ec', {
+  namedCurve: 'secp384r1',
+  paramEncoding: 'named',
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+});
+writeFileSync(join(process.argv[2], 'private.pem'), privateKey, { mode: 0o600 });
+writeFileSync(join(process.argv[2], 'public.pem'), publicKey);
+JS
 # 既存の SecureString を上書きせず、公開鍵だけリポジトリ用に保管する。
 mkdir -p "$(dirname "$public_key")"
 aws ssm put-parameter --region ap-northeast-1 --name "$parameter" --type SecureString --value "file://$work/private.pem" >/dev/null
