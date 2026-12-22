@@ -6,6 +6,7 @@ export const RuntimeConfigSchema = z.object({
   userPoolId: z.string().min(1),
   userPoolClientId: z.string().min(1),
   corporateMode: z.boolean().optional(),
+  liveHls: z.boolean().optional(),
   oauth: z.object({
     domain: z.string().min(1),
     redirectSignIn: z.string().url(),

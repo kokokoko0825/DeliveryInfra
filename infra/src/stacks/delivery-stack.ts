@@ -635,6 +635,7 @@ export class DeliveryStack extends Stack {
     // ---------- SPA デプロイ ----------
     const runtimeConfig = buildRuntimeConfig({
       corporateMode: Boolean(corporateChannel),
+      liveHls: Boolean(hlsChannel),
       region: this.region,
       userPoolId: userPool.userPoolId,
       userPoolClientId: webClient.ref,

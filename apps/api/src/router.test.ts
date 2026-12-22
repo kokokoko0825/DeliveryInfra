@@ -301,10 +301,9 @@ describe('isolated corporate HLS trial', () => {
     createApiHandler({ env: corporateEnv, clients, authenticate: vi.fn().mockResolvedValue({ userId: 'user-1', role }), now: () => NOW_MS })(makeEvent('POST', path, body));
   const source = () => lease('corporate#1', { stageArn: 'corporate-stage', participantId: 'participant' });
 
-  it('requires administration and only issues a publisher token for the dedicated stage', async () => {
-    expect((await corporate('camera', '/tokens/stage', { purpose: 'corporate' })).statusCode).toBe(403);
+  it.each(['admin', 'camera', 'audio'] as const)('only issues a dedicated publisher token for %s', async (role) => {
     expect((await request('admin', 'POST', '/tokens/stage', { purpose: 'corporate' })).statusCode).toBe(404);
-    const result = await corporate('admin', '/tokens/stage', { purpose: 'corporate', deviceName: 'CAM1', takeover: true });
+    const result = await corporate(role, '/tokens/stage', { purpose: 'corporate', deviceName: 'CAM1', takeover: true });
     expect(result.statusCode).toBe(200);
     expect(data(result)).toMatchObject({ deviceId: expect.stringMatching(/^corporate\.1\./u), tokens: [{ stage: 'corporate', capabilities: ['PUBLISH'] }] });
     expect(ivs.commandCalls(CreateParticipantTokenCommand)).toHaveLength(1);
@@ -312,6 +311,11 @@ describe('isolated corporate HLS trial', () => {
       stageArn: 'corporate-stage', capabilities: ['PUBLISH'], attributes: { kind: 'corporate', deviceName: 'CORPORATE' },
     });
     expect(ivs.commandCalls(StartCompositionCommand)).toHaveLength(0);
+  });
+
+  it.each(['presenter', 'viewer'] as const)('refuses to issue a source publisher token to %s', async (role) => {
+    expect((await corporate(role, '/tokens/stage', { purpose: 'corporate' })).statusCode).toBe(403);
+    expect(ivs.commandCalls(CreateParticipantTokenCommand)).toHaveLength(0);
   });
 
   it('keeps normal microphone and switcher traffic on their existing stages when the trial is enabled', async () => {
@@ -337,7 +341,9 @@ describe('isolated corporate HLS trial', () => {
   });
 
   it('only starts and signs the isolated channel for an active corporate sender', async () => {
-    expect((await corporate('viewer', '/corporate/playback')).statusCode).toBe(403);
+    for (const role of ['camera', 'audio', 'presenter', 'viewer'] as const) {
+      expect((await corporate(role, '/corporate/playback')).statusCode).toBe(403);
+    }
     expect((await corporate('admin', '/corporate/playback')).statusCode).toBe(409);
     expect(ivs.commandCalls(StartCompositionCommand)).toHaveLength(0);
     const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });

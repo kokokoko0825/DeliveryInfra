@@ -41,7 +41,7 @@ describe('BroadcastPanel start (R4-01)', () => {
     api.fetchBroadcast.mockResolvedValue({ ...live, hlsAvailable: true });
     renderPage(<BroadcastPanel running publishing bitrate={100} startPublishing={vi.fn()} stopPublishing={vi.fn()} />);
     expect(await screen.findByText('同時視聴者（デフォルトモード）')).toBeInTheDocument();
-    expect(screen.getByText('視聴者は視聴ページで社内モードを選べます。')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '社内モードの視聴ページを開く' })).toHaveAttribute('href', '/corporate/watch');
   });
 
   it('stops publishing when the start API fails', async () => {

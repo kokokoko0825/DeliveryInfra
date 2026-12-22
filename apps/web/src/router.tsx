@@ -10,9 +10,9 @@ import { RequireAuth } from './features/auth/RequireAuth';
 import { useAuth } from './features/auth/auth-context';
 import { AppLayout } from './components/app/AppLayout';
 import { LoadingView } from './components/app/StatusView';
+import CorporateLayout, { CorporateEquipment, CorporateHome } from './features/corporate/CorporateLayout';
 
 // 画面ごとに分割して読み込む（視聴者のスマホで送信・スイッチング用 SDK を読まないため）
-const CorporateLayout = lazy(() => import('./features/corporate/CorporateLayout'));
 const CorporateSendPage = lazy(() => import('./features/corporate/CorporateSendPage'));
 const CorporateReceivePage = lazy(() => import('./features/corporate/CorporateReceivePage'));
 const WatchPage = lazy(() => import('./features/viewer/WatchPage'));
@@ -50,10 +50,13 @@ export function App() {
       <Route path="/password" element={<PasswordPage />} />
       <Route path="/display-name" element={<RequireAuth requireDisplayName={false}><DisplayNamePage /></RequireAuth>} />
       <Route element={<RequireAuth />}>
-        <Route path="/corporate" element={guarded('switcher', <CorporateLayout />)}>
-          <Route index element={<Navigate to="receive" replace />} />
-          <Route path="send" element={<CorporateSendPage />} />
-          <Route path="receive" element={<CorporateReceivePage />} />
+        <Route path="/corporate" element={<CorporateLayout />}>
+          <Route index element={<CorporateHome />} />
+          <Route path="watch" element={guarded('watch', <WatchPage mode="hls" />)} />
+          <Route element={<CorporateEquipment />}>
+            <Route path="send" element={guarded('corporateSend', <CorporateSendPage />)} />
+            <Route path="receive" element={guarded('switcher', <CorporateReceivePage />)} />
+          </Route>
         </Route>
         <Route element={<AppLayout />}>
           <Route index element={<Home />} />

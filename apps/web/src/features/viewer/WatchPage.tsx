@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense } from 'react';
 import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { BroadcastResponseSchema, VIEWING_MODE_LABELS, ViewerCountResponseSchema } from '@delivery/shared';
@@ -34,7 +34,7 @@ function WaitingScreen({ ended }: { ended: boolean }) {
   );
 }
 
-function AdminTools({ live, hlsAvailable }: { live: boolean; hlsAvailable: boolean }) {
+function AdminTools({ live, hlsAvailable, switcherPath }: { live: boolean; hlsAvailable: boolean; switcherPath: string | undefined }) {
   const stats = useQuery({ queryKey: queryKeys.broadcastStats, queryFn: fetchStats, enabled: live, refetchInterval: 15_000 });
   return (
     <div className="flex flex-wrap items-center gap-3">
@@ -43,9 +43,9 @@ function AdminTools({ live, hlsAvailable }: { live: boolean; hlsAvailable: boole
           <Users className="size-4" aria-hidden />同時視聴者数{hlsAvailable && `（${VIEWING_MODE_LABELS.webrtc}）`} {stats.data?.viewerCount ?? '—'} 人
         </span>
       )}
-      <Button asChild variant="outline" className="min-h-11">
-        <Link to="/admin/switcher"><SlidersHorizontal aria-hidden />スイッチング画面へ</Link>
-      </Button>
+      {switcherPath && <Button asChild variant="outline" className="min-h-11">
+        <Link to={switcherPath}><SlidersHorizontal aria-hidden />スイッチング画面へ</Link>
+      </Button>}
     </div>
   );
 }
@@ -62,44 +62,38 @@ const receptionLabel = {
   unavailable: '受信統計を取得できません',
 };
 
-export default function WatchPage() {
-  const { me } = useAuth();
+export default function WatchPage({ mode = 'webrtc' }: { mode?: 'webrtc' | 'hls' }) {
+  const { config, me } = useAuth();
   const broadcast = useQuery({ queryKey: queryKeys.broadcast, queryFn: fetchBroadcast, refetchInterval: 60_000 });
   const live = broadcast.data?.status === 'live';
-  const [preferHls, setPreferHls] = useState(false);
   const broadcastId = live ? broadcast.data?.id : undefined;
   const hlsAvailable = Boolean(broadcastId && broadcast.data?.hlsAvailable);
-  const usingHls = hlsAvailable && preferHls;
+  const usingHls = mode === 'hls';
   const { stream, state, connection, reception } = useViewerStage(live && !usingHls);
   const isAdmin = me?.role === 'admin';
+  const switcherPath = usingHls ? (config?.corporateMode ? '/corporate/receive' : undefined) : '/admin/switcher';
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
       <section className="space-y-4" aria-labelledby="watch-title">
         <div className="flex flex-wrap items-center gap-3">
           <h1 id="watch-title" className="text-2xl font-semibold tracking-tight">{broadcast.data?.title ?? '配信視聴'}</h1>
-          {live && (usingHls || state === 'connected') && <Badge className="px-2 py-1">LIVE</Badge>}
+          {live && (usingHls ? hlsAvailable : state === 'connected') && <Badge className="px-2 py-1">LIVE</Badge>}
           {live && !usingHls && state !== 'connected' && <Badge variant="secondary" role="status">{state === 'reconnecting' ? '再接続中…' : '接続中…'}</Badge>}
         </div>
-        {isAdmin && <AdminTools live={live} hlsAvailable={hlsAvailable} />}
-        {hlsAvailable && (
-          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="視聴モード">
-            <Button size="sm" variant={usingHls ? 'outline' : 'secondary'} aria-pressed={!usingHls} onClick={() => setPreferHls(false)}>
-              {VIEWING_MODE_LABELS.webrtc}
-            </Button>
-            <Button size="sm" variant={usingHls ? 'secondary' : 'outline'} aria-pressed={usingHls} onClick={() => setPreferHls(true)}>
-              {VIEWING_MODE_LABELS.hls}
-            </Button>
-            <p className="basis-full text-sm text-muted-foreground">{VIEWING_MODE_LABELS.hls}は映像と音声が数秒遅れます。</p>
-          </div>
+        {isAdmin && <AdminTools live={live} hlsAvailable={hlsAvailable} switcherPath={switcherPath} />}
+        {usingHls && hlsAvailable && <p className="text-sm text-muted-foreground">映像と音声は数秒遅れます。</p>}
+        {live && !usingHls && <VideoPlayer stream={stream} />}
+        {live && usingHls && (
+          hlsAvailable && broadcastId ? (
+            <Suspense fallback={<p role="status">{VIEWING_MODE_LABELS.hls}を準備しています…</p>}>
+              <LiveHlsPlayer key={broadcastId} broadcastId={broadcastId} />
+            </Suspense>
+          ) : <p role="status">この配信は社内モードで視聴できません。</p>
         )}
-        {usingHls && broadcastId ? (
-          <Suspense fallback={<p role="status">{VIEWING_MODE_LABELS.hls}を準備しています…</p>}>
-            <LiveHlsPlayer key={broadcastId} broadcastId={broadcastId} />
-          </Suspense>
-        ) : live ? <VideoPlayer stream={stream} /> : broadcast.isError && !broadcast.data ? (
+        {!live && (broadcast.isError && !broadcast.data ? (
           <p role="alert">配信状況を取得できませんでした。</p>
-        ) : <WaitingScreen ended={broadcast.data?.status === 'ended'} />}
+        ) : <WaitingScreen ended={broadcast.data?.status === 'ended'} />)}
         {(live || broadcast.isError) && (
           <details className="space-y-2 rounded-lg border p-3 text-sm">
             <summary className="cursor-pointer font-medium">視聴の接続診断</summary>

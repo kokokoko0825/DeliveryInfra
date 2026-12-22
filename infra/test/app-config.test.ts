@@ -85,6 +85,11 @@ describe('buildRuntimeConfig', () => {
   it('Okta なしでは oauth を含めない', () => {
     expect(buildRuntimeConfig(base)).toEqual({ region: 'ap-northeast-1', userPoolId: 'pool', userPoolClientId: 'client' });
   });
+  it('番組 HLS だけがある環境では視聴用のフラグだけを含める', () => {
+    const config = buildRuntimeConfig({ ...base, liveHls: true, corporateMode: false });
+    expect(config.liveHls).toBe(true);
+    expect(config).not.toHaveProperty('corporateMode');
+  });
   it('Okta ありでは Hosted UI とリダイレクト先を含める', () => {
     expect(buildRuntimeConfig({ ...base, oauth: { domain: 'login.example', providerName: 'Okta' } })).toEqual({
       region: 'ap-northeast-1',

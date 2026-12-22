@@ -1,5 +1,5 @@
 import { Link, Outlet, useLocation } from 'react-router';
-import { canAccess, VIEWING_MODE_LABELS, type Feature } from '@delivery/shared';
+import { canAccess, getPostLoginPath, VIEWING_MODE_LABELS, type Feature } from '@delivery/shared';
 import {
   Archive, Camera, FileText, LogOut, MessageSquareWarning, Mic, MonitorPlay, MonitorUp, SlidersHorizontal, Users, Video,
   type LucideIcon,
@@ -59,16 +59,21 @@ function NavGroup({ label, items }: { label: string; items: readonly NavItem[] }
 /** ユーザー画面の共通レイアウト。管理者には管理メニューを追加する。スマホではシートで開く。 */
 const CORPORATE_NAV: readonly NavItem[] = [
   { to: '/corporate/receive', label: 'スイッチング', icon: SlidersHorizontal, feature: 'switcher' },
-  { to: '/corporate/send', label: 'カメラ・マイク送信', icon: Camera, feature: 'switcher' },
-  { to: '/watch', label: '配信視聴', icon: Video, feature: 'watch', newTab: true },
+  { to: '/corporate/send', label: 'カメラ・マイク送信', icon: Camera, feature: 'corporateSend' },
 ];
+const CORPORATE_WATCH: NavItem = { to: '/corporate/watch', label: '配信視聴', icon: Video, feature: 'watch' };
 
 export function AppLayout({ corporate = false }: { corporate?: boolean } = {}) {
   const { me, logout, config } = useAuth();
+  const { pathname } = useLocation();
   if (!me) return null;
   const heading = corporate ? VIEWING_MODE_LABELS.hls : 'ライブ配信';
-  const userItems = (corporate ? CORPORATE_NAV : USER_NAV).filter((item) => canAccess(me.role, item.feature));
+  const corporateWatch = { ...CORPORATE_WATCH, newTab: pathname !== CORPORATE_WATCH.to };
+  const corporateItems = config?.corporateMode ? [...CORPORATE_NAV, corporateWatch] : [corporateWatch];
+  const userItems = (corporate ? corporateItems : USER_NAV).filter((item) => canAccess(me.role, item.feature));
   const adminItems = (corporate ? [] : ADMIN_NAV).filter((item) => canAccess(me.role, item.feature));
+  const defaultPage = pathname === CORPORATE_WATCH.to ? '/watch'
+    : canAccess(me.role, 'switcher') ? '/admin/switcher' : getPostLoginPath(me.role);
   return (
     <ChatProvider>
       <SidebarProvider>
@@ -80,10 +85,10 @@ export function AppLayout({ corporate = false }: { corporate?: boolean } = {}) {
             <NavGroup label="メニュー" items={userItems} />
             <NavGroup label="管理" items={adminItems} />
             {corporate && <NavGroup label="モード" items={[{
-              to: '/admin/switcher', label: `${VIEWING_MODE_LABELS.webrtc}へ戻る`, icon: SlidersHorizontal, feature: 'switcher', newTab: true,
+              to: defaultPage, label: `${VIEWING_MODE_LABELS.webrtc}へ戻る`, icon: MonitorPlay, feature: 'watch', newTab: defaultPage !== '/watch',
             }]} />}
-            {!corporate && config?.corporateMode && canAccess(me.role, 'switcher') && (
-              <NavGroup label="モード" items={[{ to: '/corporate', label: VIEWING_MODE_LABELS.hls, icon: MonitorPlay, feature: 'switcher', newTab: true }]} />
+            {!corporate && (config?.corporateMode || config?.liveHls) && (
+              <NavGroup label="モード" items={[{ to: pathname === '/watch' ? CORPORATE_WATCH.to : '/corporate', label: VIEWING_MODE_LABELS.hls, icon: MonitorPlay, feature: 'watch', newTab: pathname !== '/watch' }]} />
             )}
           </SidebarContent>
           <SidebarFooter className="gap-2 p-3">

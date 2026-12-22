@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Link } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Clock, Gauge, Play, Square, Users } from 'lucide-react';
@@ -136,7 +137,9 @@ export function BroadcastPanel({ running, publishing, bitrate, source = 'webrtc'
           <Stat icon={<Gauge aria-hidden className="size-3.5" />} label="送信" value={publishing ? formatBitrate(bitrate) : '—'} />
         </dl>
         {live && broadcast.data?.hlsAvailable && (
-          <p className="text-xs text-muted-foreground">視聴者は視聴ページで{VIEWING_MODE_LABELS.hls}を選べます。</p>
+          <Link to="/corporate/watch" target="_blank" rel="noopener" className="text-xs text-muted-foreground underline">
+            {VIEWING_MODE_LABELS.hls}の視聴ページを開く
+          </Link>
         )}
         {live ? (sameSource ? (
           <ConfirmAction

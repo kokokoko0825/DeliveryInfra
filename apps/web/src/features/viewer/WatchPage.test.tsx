@@ -25,6 +25,7 @@ const viewerDiagnostics = {
 
 beforeEach(() => {
   hls.load.mockClear();
+  stage.useViewerStage.mockClear();
   stage.useViewerStage.mockReturnValue({ ...viewerDiagnostics, stream: null, state: 'idle', error: null });
   HTMLMediaElement.prototype.play = vi.fn(async () => undefined);
 });
@@ -56,25 +57,38 @@ describe('WatchPage (U-01)', () => {
     expect(screen.getByRole('button', { name: 'タップして音声オン' })).toBeInTheDocument();
   });
 
-  it('switches to signed HTTPS playback without subscribing to WebRTC in parallel', async () => {
+  it('keeps default playback on WebRTC when signed HTTPS playback is available', async () => {
+    const fetchMock = mockApi({ 'GET /api/broadcast': { ...broadcast('live'), hlsAvailable: true } });
+    renderPage(<WatchPage />);
+    expect(await screen.findByLabelText('配信映像')).toBeInTheDocument();
+    expect(stage.useViewerStage).toHaveBeenLastCalledWith(true);
+    expect(screen.queryByRole('group', { name: '視聴モード' })).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.map(([url]) => url)).not.toContain('/api/broadcast/hls?broadcastId=b1');
+  });
+
+  it('starts signed HTTPS playback directly without subscribing to WebRTC', async () => {
     mockApi({
       'GET /api/broadcast': { ...broadcast('live'), hlsAvailable: true },
       'GET /api/broadcast/hls?broadcastId=b1': { url: 'https://abc.ap-northeast-1.playback.live-video.net/test.m3u8?token=test' },
     });
     const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
-    const { unmount } = renderPage(<WatchPage />);
+    const { unmount } = renderPage(<WatchPage mode="hls" />);
     try {
-      fireEvent.click(await screen.findByRole('button', { name: '社内モード' }));
       expect(await screen.findByLabelText('配信映像（社内モード）')).toBeInTheDocument();
       await waitFor(() => expect(hls.load).toHaveBeenCalledWith('https://abc.ap-northeast-1.playback.live-video.net/test.m3u8?token=test'));
-      expect(stage.useViewerStage).toHaveBeenLastCalledWith(false);
-      fireEvent.click(screen.getByRole('button', { name: 'デフォルトモード' }));
-      expect(stage.useViewerStage).toHaveBeenLastCalledWith(true);
-      expect(screen.queryByLabelText('配信映像（社内モード）')).not.toBeInTheDocument();
+      expect(stage.useViewerStage).not.toHaveBeenCalledWith(true);
     } finally {
       unmount();
       load.mockRestore();
     }
+  });
+
+  it('keeps corporate playback on HTTPS even when the broadcast has no HLS rendition', async () => {
+    mockApi({ 'GET /api/broadcast': broadcast('live') });
+    renderPage(<WatchPage mode="hls" />);
+    expect(await screen.findByText('この配信は社内モードで視聴できません。')).toBeInTheDocument();
+    expect(stage.useViewerStage).not.toHaveBeenCalledWith(true);
+    expect(screen.queryByLabelText('配信映像')).not.toBeInTheDocument();
   });
 
   it('shows separate audio and video diagnostics and an export button', async () => {

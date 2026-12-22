@@ -93,6 +93,7 @@ export interface RuntimeConfigInput {
   userPoolClientId: string;
   cloudFrontDomain: string;
   corporateMode?: boolean;
+  liveHls?: boolean;
   /** Okta 連携時のみ。Hosted UI のホスト名と IdP 名。 */
   oauth?: { domain: string; providerName: string };
 }
@@ -105,6 +106,7 @@ export function buildRuntimeConfig(input: RuntimeConfigInput): Record<string, un
     userPoolClientId: input.userPoolClientId,
   };
   if (input.corporateMode) config.corporateMode = true;
+  if (input.liveHls) config.liveHls = true;
   if (input.oauth) {
     const redirect = oauthRedirectUrl(input.cloudFrontDomain);
     config.oauth = {
